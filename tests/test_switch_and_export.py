@@ -203,6 +203,23 @@ class SwitchAndExportTests(unittest.TestCase):
         summary2 = signin.list_accounts_summary(edition="cn")
         self.assertEqual([a["name"] for a in summary2["accounts"]], ["acc_b", "acc_a"])
 
+    def test_rename_account_preserves_order_and_migrates_credits_and_today_gained(self):
+        signin.bind_account("old_name")
+        entry = signin.find_account("old_name")
+        signin._record_account_run("old_name", {"result": "CLAIMED", "remaining_credits": 1500, "credits_gained": 100}, 0, entry)
+        summary = signin.list_accounts_summary(edition="cn")
+        self.assertEqual(summary["accounts"][0]["credits"], 1500)
+        self.assertEqual(summary["accounts"][0]["today_gained"], 100)
+
+        res = signin.rename_account("old_name", "new_name")
+        self.assertEqual(res["new_name"], "new_name")
+        self.assertEqual(signin.load_registry()["active"], "new_name")
+
+        summary2 = signin.list_accounts_summary(edition="cn")
+        self.assertEqual([a["name"] for a in summary2["accounts"]], ["new_name"])
+        self.assertEqual(summary2["accounts"][0]["credits"], 1500)
+        self.assertEqual(summary2["accounts"][0]["today_gained"], 100)
+
     def test_cli_export_import_switch_and_logout_local(self):
         signin.bind_account("work")
         out_file = self.root / "cli-export.info"

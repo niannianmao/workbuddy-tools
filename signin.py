@@ -1367,6 +1367,49 @@ def reorder_accounts(ordered_names):
     return {"accounts": [a["name"] for a in new_order]}
 
 
+def rename_account(old_name, new_name):
+    """重命名已绑定账号，保留原顺序、凭据快照及积分缓存。"""
+    if not isinstance(new_name, str):
+        raise AccountsError("ERROR", "新账号名无效")
+    new_name = new_name.strip()
+    if not _valid_account_name(new_name):
+        raise AccountsError("ERROR", "账号名无效：只能用中英文、数字、点、下划线、短横线，1-32 个字符，且不能以符号开头")
+    if new_name.lower() in RESERVED_ACCOUNT_NAMES:
+        raise AccountsError("ERROR", "「%s」是保留名，请换一个账号名" % new_name)
+    if old_name == new_name:
+        return {"old_name": old_name, "new_name": new_name, "report": "账号名未变化"}
+    with _registry_lock():
+        registry = load_registry()
+        target = None
+        for entry in registry["accounts"]:
+            if entry["name"] == old_name:
+                target = entry
+            elif entry["name"].lower() == new_name.lower():
+                raise AccountsError("ERROR", "已存在同名账号「%s」" % entry["name"])
+        if target is None:
+            raise AccountsError("ERROR", "未绑定账号「%s」" % old_name)
+        target["name"] = new_name
+        if registry.get("active") == old_name:
+            registry["active"] = new_name
+        save_registry(registry)
+    # 同步迁移积分缓存键名
+    try:
+        cache = load_credits_cache()
+        if old_name in cache:
+            cache[new_name] = cache.pop(old_name)
+            _atomic_write(
+                _credits_cache_path(),
+                (json.dumps(cache, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+            )
+    except Exception:
+        pass
+    return {
+        "old_name": old_name,
+        "new_name": new_name,
+        "report": "已将「%s」重命名为「%s」" % (old_name, new_name),
+    }
+
+
 def unbind_account(name):
     with _registry_lock():
         registry = load_registry()
@@ -2174,9 +2217,12 @@ def _record_account_run(name, out, code, expected):
     except Exception:
         # 记状态是尽力而为：锁超时、磁盘满、清单损坏都不能拖垮本轮签到。
         return
-    # 顺带把本次已知的剩余积分写入独立缓存文件，不影响 accounts.json 结构。
-    if isinstance(out, dict) and out.get("remaining_credits") is not None:
-        _save_credits_cache_entry(name, out.get("remaining_credits"))
+    # 顺带把本次已知的剩余积分与今日新增收益写入独立缓存文件，不影响 accounts.json 结构。
+    if isinstance(out, dict):
+        rem = out.get("remaining_credits")
+        gained = as_int(out.get("credits_gained"), 0)
+        if rem is not None or gained > 0:
+            _save_credits_cache_entry(name, rem, gained_delta=gained if gained > 0 else 0)
 
 
 CREDITS_CACHE_NAME = "credits_cache.json"
@@ -2198,7 +2244,15 @@ def load_credits_cache():
         return {}
 
 
-def _save_credits_cache_entry(name, credits, expire_ts=None):
+def _write_credits_cache(cache):
+    os.makedirs(accounts_dir(), exist_ok=True)
+    _atomic_write(
+        _credits_cache_path(),
+        (json.dumps(cache, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+    )
+
+
+def _save_credits_cache_entry(name, credits=None, expire_ts=None, gained_delta=0):
     if not name:
         return
     try:
@@ -2208,13 +2262,14 @@ def _save_credits_cache_entry(name, credits, expire_ts=None):
             item["credits"] = credits
         if expire_ts is not None:
             item["credits_expire_ts"] = expire_ts
+        if gained_delta and gained_delta > 0:
+            today = date.today().isoformat()
+            prev = as_int(item.get("today_gained"), 0) if item.get("today_gained_date") == today else 0
+            item["today_gained_date"] = today
+            item["today_gained"] = prev + as_int(gained_delta, 0)
         item["updated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
         cache[name] = item
-        os.makedirs(accounts_dir(), exist_ok=True)
-        _atomic_write(
-            _credits_cache_path(),
-            (json.dumps(cache, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
-        )
+        _write_credits_cache(cache)
     except Exception:
         return
 
@@ -2343,6 +2398,13 @@ def list_accounts_summary(edition=None):
             if days_left <= 30:
                 expiring_soon_count += 1
 
+        today_str = date.today().isoformat()
+        today_gained = (
+            as_int(cached.get("today_gained"), 0)
+            if cached.get("today_gained_date") == today_str
+            else 0
+        )
+
         rows.append({
             "name": entry["name"],
             "uid": _uid_hint(entry["uid"]),
@@ -2354,6 +2416,7 @@ def list_accounts_summary(edition=None):
             "expires_at": cred_exp_text,
             "expires_ts": cred_exp_ts,
             "credits": credits_val,
+            "today_gained": today_gained,
             "credits_expire_at": credit_exp_text,
             "credits_expire_ts": credit_exp_ts,
             "soonest_expire_ts": soonest_ts,
@@ -2375,38 +2438,72 @@ def list_accounts_summary(edition=None):
     }
 
 
-def refresh_all_credits(edition=None):
-    """只读拉取已绑定账号的当前剩余积分与积分过期时间，更新本地缓存。"""
+def _fetch_single_account_credit(entry, edition=None):
+    """单账号只读查积分工作函数（供并发池调用，不写磁盘）。"""
+    path = credential_path(entry)
+    if not os.path.isfile(path):
+        return entry["name"], False, None, None
+    try:
+        session = load_session_retry(path)
+        _validate_session(session)
+        if edition in (EDITION_CN, EDITION_AI) and _session_edition(session) != edition:
+            return entry["name"], None, None, None  # 跳过非目标版本
+        if entry.get("uid") and session["account"]["uid"] != entry["uid"]:
+            return entry["name"], False, None, None
+        session = resolve_session(session)
+        headers = build_headers(session)
+        endpoint = session_endpoint(session)
+        code, body = post(endpoint + "/billing/meter/get-user-resource-summary", headers, {})
+        if 200 <= code < 300 and _api_success(code, body):
+            bal = _format_credit_balance(dig(body, "TotalCredits"))
+            exp_ts = _extract_earliest_credit_expiry(body)
+            return entry["name"], True, bal, exp_ts
+    except Exception:
+        pass
+    return entry["name"], False, None, None
+
+
+def refresh_all_credits(edition=None, max_workers=3):
+    """并发只读拉取已绑定账号的当前剩余积分与过期时间，统一批量写入缓存。"""
+    from concurrent.futures import ThreadPoolExecutor
+
     _start_budget("status")
     registry = load_registry()
+    entries = registry["accounts"]
     updated = 0
     failed = 0
-    for entry in registry["accounts"]:
-        path = credential_path(entry)
-        if not os.path.isfile(path):
-            failed += 1
+    results = []
+    if len(entries) <= 1 or max_workers <= 1:
+        results = [_fetch_single_account_credit(e, edition=edition) for e in entries]
+    else:
+        workers = min(max_workers, len(entries))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(lambda e: _fetch_single_account_credit(e, edition=edition), entries))
+
+    cache = load_credits_cache()
+    changed = False
+    now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+    for name, ok, bal, exp_ts in results:
+        if ok is None:
             continue
-        try:
-            session = load_session_retry(path)
-            _validate_session(session)
-            if edition in (EDITION_CN, EDITION_AI) and _session_edition(session) != edition:
-                continue
-            if entry.get("uid") and session["account"]["uid"] != entry["uid"]:
-                failed += 1
-                continue
-            session = resolve_session(session)
-            headers = build_headers(session)
-            endpoint = session_endpoint(session)
-            code, body = post(endpoint + "/billing/meter/get-user-resource-summary", headers, {})
-            if 200 <= code < 300 and _api_success(code, body):
-                bal = _format_credit_balance(dig(body, "TotalCredits"))
-                exp_ts = _extract_earliest_credit_expiry(body)
-                _save_credits_cache_entry(entry["name"], bal, expire_ts=exp_ts)
-                updated += 1
-            else:
-                failed += 1
-        except Exception:
+        if ok:
+            item = cache.get(name) if isinstance(cache.get(name), dict) else {}
+            if bal is not None:
+                item["credits"] = bal
+            if exp_ts is not None:
+                item["credits_expire_ts"] = exp_ts
+            item["updated_at"] = now_iso
+            cache[name] = item
+            changed = True
+            updated += 1
+        else:
             failed += 1
+    if changed:
+        try:
+            _write_credits_cache(cache)
+        except Exception:
+            pass
+
     summary = list_accounts_summary(edition=edition)
     total = summary.get("total_credits")
     total_str = f"，总积分 {total:,}" if isinstance(total, (int, float)) else ""
