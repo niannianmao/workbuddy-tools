@@ -1,0 +1,240 @@
+"""凭据导出/导入、桌面端切号与无注销本地退出的单元测试。"""
+
+import base64
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import signin
+
+
+UID_A = "aaaa1111-1111-4111-8111-111111111111"
+UID_B = "bbbb2222-2222-4222-8222-222222222222"
+
+
+def make_session(uid=UID_A, token="secret-token-a", edition="cn"):
+    if edition == "ai":
+        auth = {"accessToken": token, "domain": "www.workbuddy.ai"}
+    else:
+        auth = {"accessToken": token, "endpoint": "https://copilot.tencent.com"}
+    return {"auth": auth, "account": {"uid": uid, "enterpriseId": ""}}
+
+
+def make_envelope():
+    envelope = {
+        "suite": 1,
+        "keyId": "0123456789abcdef",
+        "nonce": base64.b64encode(b"\x00" * 12).decode(),
+        "authTag": base64.b64encode(b"\x01" * 16).decode(),
+        "ciphertext": base64.b64encode(b"payload").decode(),
+    }
+    return {
+        "$wbEncrypted": 1,
+        "envelope": base64.b64encode(json.dumps(envelope).encode()).decode(),
+    }
+
+
+class SwitchAndExportTests(unittest.TestCase):
+    def setUp(self):
+        signin._start_budget()
+        signin._sensitive_values.clear()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.client_file = self.root / "workbuddy-desktop.info"
+        self.accounts_root = self.root / "accounts"
+        self.env = patch.dict(os.environ, {
+            "WORKBUDDY_ACCOUNTS_DIR": str(self.accounts_root),
+            "WORKBUDDY_AUTH_FILE": str(self.client_file),
+            "WORKBUDDY_SIGNIN_LOG": str(self.root / "signin.log"),
+            "WORKBUDDY_NO_PROCESS_CONTROL": "1",
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.client_file.write_text(json.dumps(make_session(UID_A, "token-a")), encoding="utf-8")
+
+    def test_export_raw_and_import_roundtrip(self):
+        signin.bind_account("work")
+        exported = self.root / "work-out.info"
+        res = signin.export_account("work", output=str(exported), plaintext=False)
+        self.assertEqual(res["account"], "work")
+        self.assertEqual(res["format"], "plaintext")
+        self.assertEqual(exported.read_bytes(), self.client_file.read_bytes())
+        self.assertNotIn("token-a", json.dumps(res))
+
+        # 导入到另一个账号名（--force 允许同 UID）
+        imp = signin.import_account("work-copy", str(exported), force=True)
+        self.assertEqual(imp["account"], "work-copy")
+        self.assertEqual(signin.find_account("work-copy")["uid"], UID_A)
+
+    def test_export_plaintext_decrypts_envelope_without_leaking_token_in_result(self):
+        self.client_file.write_text(json.dumps(make_session(UID_A, make_envelope())), encoding="utf-8")
+        signin.bind_account("enc")
+        exported = self.root / "enc-plain.json"
+        fake_resolved = make_session(UID_A, "decrypted-secret-xyz")
+        with patch.object(signin, "resolve_session", return_value=fake_resolved):
+            res = signin.export_account("enc", output=str(exported), plaintext=True)
+        self.assertEqual(res["format"], "plaintext")
+        self.assertNotIn("decrypted-secret-xyz", json.dumps(res))
+        written = json.loads(exported.read_text(encoding="utf-8"))
+        self.assertEqual(written["auth"]["accessToken"], "decrypted-secret-xyz")
+
+    def test_export_current_client_session(self):
+        exported = self.root / "cur.info"
+        res = signin.export_account("current", output=str(exported))
+        self.assertEqual(res["account"], "current")
+        self.assertEqual(exported.read_bytes(), self.client_file.read_bytes())
+
+    def test_switch_client_account_backs_up_overwrites_and_updates_active(self):
+        signin.bind_account("accA")
+        self.client_file.write_text(json.dumps(make_session(UID_B, "token-b")), encoding="utf-8")
+        signin.bind_account("accB")
+
+        with patch.object(signin, "_stop_workbuddy_client", return_value=True) as stop_mock, \
+                patch.object(signin, "_launch_workbuddy_client", return_value=(True, "WorkBuddy.exe")) as launch_mock:
+            res = signin.switch_client_account("accA", restart=True, backup=True)
+
+        stop_mock.assert_called_once_with("cn")
+        launch_mock.assert_called_once_with("cn")
+        self.assertTrue(res["client_stopped"])
+        self.assertTrue(res["client_launched"])
+        self.assertEqual(signin.load_registry()["active"], "accA")
+
+        # 客户端文件已被覆盖为 accA
+        current = json.loads(self.client_file.read_text(encoding="utf-8"))
+        self.assertEqual(current["account"]["uid"], UID_A)
+        self.assertEqual(current["auth"]["accessToken"], "token-a")
+
+        # 切换前的 accB 已自动备份
+        backup = Path(res["backup_file"])
+        self.assertTrue(backup.is_file())
+        self.assertEqual(json.loads(backup.read_text(encoding="utf-8"))["account"]["uid"], UID_B)
+
+    def test_prepare_new_login_removes_local_auth_and_keeps_backup(self):
+        signin.bind_account("accA")
+        with patch.object(signin, "_stop_workbuddy_client", return_value=True), \
+                patch.object(signin, "_launch_workbuddy_client", return_value=(True, "WorkBuddy.exe")):
+            res = signin.prepare_new_login(restart=True, backup=True)
+        self.assertTrue(res["credential_removed"])
+        self.assertFalse(self.client_file.exists())
+        backup = Path(res["backup_file"])
+        self.assertTrue(backup.is_file())
+        self.assertEqual(json.loads(backup.read_text(encoding="utf-8"))["account"]["uid"], UID_A)
+
+    def test_current_client_status_matches_bound_name(self):
+        signin.bind_account("main")
+        status = signin.current_client_status()
+        self.assertTrue(status["logged_in"])
+        self.assertEqual(status["bound_name"], "main")
+        self.assertEqual(status["edition"], "cn")
+
+    def test_auto_import_local_credentials_imports_once_and_skips_duplicates(self):
+        imported = signin.auto_import_local_credentials()
+        self.assertEqual(imported, ["WorkBuddy"])
+        self.assertEqual(signin.find_account("WorkBuddy")["uid"], UID_A)
+        # 重复调用不重复导入同一 UID
+        self.assertEqual(signin.auto_import_local_credentials(), [])
+
+        # 客户端换成新账号（AI 版）后再次自动导入
+        self.client_file.write_text(json.dumps(make_session(UID_B, "token-b", edition="ai")), encoding="utf-8")
+        imported2 = signin.auto_import_local_credentials()
+        self.assertEqual(imported2, ["WorkBuddy-AI"])
+        self.assertEqual(signin.find_account("WorkBuddy-AI")["uid"], UID_B)
+
+    def test_batch_export_and_import_bundle_and_multi_files(self):
+        signin.bind_account("accA")
+        self.client_file.write_text(json.dumps(make_session(UID_B, "token-b")), encoding="utf-8")
+        signin.bind_account("accB")
+
+        bundle_path = self.root / "all-accounts.json"
+        exp = signin.export_accounts_bundle(output=str(bundle_path), plaintext=False, edition="cn")
+        self.assertEqual(exp["count"], 2)
+        self.assertTrue(bundle_path.is_file())
+        self.assertNotIn("token-a", json.dumps(exp))
+
+        # 清空绑定后从 bundle 一键批量导回
+        signin.unbind_account("accA")
+        signin.unbind_account("accB")
+        self.assertEqual(signin.list_accounts()["count"], 0)
+
+        imp = signin.import_accounts_from_files([str(bundle_path)], force=False)
+        self.assertEqual(sorted(imp["imported"]), ["accA", "accB"])
+        self.assertEqual(signin.list_accounts()["count"], 2)
+
+        # 多文件批量导入（已存在时跳过，--force 覆盖）
+        f1 = self.root / "extra1.info"
+        f1.write_text(json.dumps(make_session("cccc3333-3333-4333-8333-333333333333", "token-c")), encoding="utf-8")
+        imp2 = signin.import_accounts_from_files([str(bundle_path), str(f1)], force=False)
+        self.assertEqual(imp2["imported"], ["extra1"])
+        self.assertEqual(sorted(imp2["skipped"]), ["accA", "accB"])
+
+    def test_credits_summary_and_manual_reorder(self):
+        now_ms = int(signin.time.time() * 1000)
+        s_a = make_session(UID_A, "token-a", edition="cn")
+        s_a["auth"]["expiresAt"] = now_ms + 30 * 86400 * 1000
+        self.client_file.write_text(json.dumps(s_a), encoding="utf-8")
+        signin.bind_account("acc_a")
+
+        s_b = make_session(UID_B, "token-b", edition="cn")
+        s_b["auth"]["expiresAt"] = now_ms + 5 * 86400 * 1000
+        self.client_file.write_text(json.dumps(s_b), encoding="utf-8")
+        signin.bind_account("acc_b")
+
+        def fake_post(url, headers, payload=None, retry=False):
+            token = headers["Authorization"].rsplit(" ", 1)[-1]
+            if token == "token-a":
+                return 200, {"code": 0, "data": {"TotalCredits": 1000}}
+            return 200, {"code": 0, "data": {"TotalCredits": 2500}}
+
+        with patch.object(signin, "post", side_effect=fake_post):
+            res = signin.refresh_all_credits(edition="cn")
+        self.assertEqual(res["updated"], 2)
+        self.assertEqual(res["total_credits"], 3500)
+
+        summary = signin.list_accounts_summary(edition="cn")
+        self.assertEqual(summary["total_credits"], 3500)
+        self.assertEqual([a["name"] for a in summary["accounts"]], ["acc_a", "acc_b"])
+
+        # 手动拖拽重排后持久化顺序
+        signin.reorder_accounts(["acc_b", "acc_a"])
+        summary2 = signin.list_accounts_summary(edition="cn")
+        self.assertEqual([a["name"] for a in summary2["accounts"]], ["acc_b", "acc_a"])
+
+    def test_cli_export_import_switch_and_logout_local(self):
+        signin.bind_account("work")
+        out_file = self.root / "cli-export.info"
+        with patch.object(signin, "emit") as emit:
+            self.assertEqual(signin.main(["export", "work", "--output", str(out_file)]), 0)
+            self.assertEqual(emit.call_args.args[0]["result"], "EXPORTED")
+        self.assertTrue(out_file.is_file())
+
+        with patch.object(signin, "emit") as emit:
+            self.assertEqual(signin.main(["import", "work2", str(out_file), "--force"]), 0)
+            self.assertEqual(emit.call_args.args[0]["result"], "IMPORTED")
+
+        with patch.object(signin, "emit") as emit:
+            self.assertEqual(signin.main(["switch", "work", "--no-restart"]), 0)
+            self.assertEqual(emit.call_args.args[0]["result"], "SWITCHED")
+
+        with patch.object(signin, "emit") as emit:
+            self.assertEqual(signin.main(["logout-local", "--no-restart"]), 0)
+            self.assertEqual(emit.call_args.args[0]["result"], "LOGGED_OUT_LOCAL")
+        self.assertFalse(self.client_file.exists())
+
+    def test_cli_rejects_misplaced_new_flags(self):
+        for argv in (
+            ["auto", "--plaintext"],
+            ["auto", "--output", "x.info"],
+            ["auto", "--no-restart"],
+            ["switch", "work", "--edition", "cn"],
+            ["logout-local", "--edition", "invalid"],
+        ):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                signin._parse_argv_full(argv)
+
+
+if __name__ == "__main__":
+    unittest.main()

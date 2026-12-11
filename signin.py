@@ -1346,6 +1346,27 @@ def use_account(name):
             "report": "当前账号已切换为「%s」" % name}
 
 
+def reorder_accounts(ordered_names):
+    """按给定账号名顺序重新排列清单并持久化；不在列表中的账号保持相对顺序附在末尾。"""
+    if not isinstance(ordered_names, (list, tuple)):
+        raise AccountsError("ERROR", "排序列表无效")
+    with _registry_lock():
+        registry = load_registry()
+        by_name = {a["name"]: a for a in registry["accounts"]}
+        new_order = []
+        seen = set()
+        for name in ordered_names:
+            if name in by_name and name not in seen:
+                new_order.append(by_name[name])
+                seen.add(name)
+        for acc in registry["accounts"]:
+            if acc["name"] not in seen:
+                new_order.append(acc)
+        registry["accounts"] = new_order
+        save_registry(registry)
+    return {"accounts": [a["name"] for a in new_order]}
+
+
 def unbind_account(name):
     with _registry_lock():
         registry = load_registry()
@@ -1413,13 +1434,21 @@ def list_accounts():
     registry = load_registry()
     rows = []
     for entry in registry["accounts"]:
+        path = credential_path(entry)
+        edition = EDITION_CN
+        try:
+            if os.path.exists(path):
+                edition = _session_edition(load_session(path))
+        except (OSError, ValueError, UnicodeError):
+            pass
         rows.append({
             "name": entry["name"],
             "uid": _uid_hint(entry["uid"]),
+            "edition": edition,
             "endpoint": entry["endpoint"],
             "active": entry["name"] == registry.get("active"),
-            "credential_exists": os.path.exists(credential_path(entry)),
-            "expires_at": _credential_expiry_text(credential_path(entry)),
+            "credential_exists": os.path.exists(path),
+            "expires_at": _credential_expiry_text(path),
             "last_run_at": entry["last_run_at"],
             "last_result": entry["last_result"],
         })
@@ -1430,6 +1459,600 @@ def list_accounts():
         report = "还没有绑定任何账号；先登录 WorkBuddy 桌面端，再运行 signin.py bind <账号名>"
     return {"count": len(rows), "active": registry.get("active"), "accounts": rows,
             "directory": accounts_dir(), "report": report}
+
+
+def _client_auth_target(edition=EDITION_CN):
+    """返回指定版本 WorkBuddy 桌面端的凭据文件路径。"""
+    override = os.environ.get("WORKBUDDY_AUTH_FILE")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    home = os.path.expanduser("~")
+    basename = AI_AUTH_BASENAME if edition == EDITION_AI else AUTH_BASENAME
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+        return os.path.join(local, basename)
+    if sys.platform == "darwin":
+        return os.path.join(home, "Library", "Application Support", basename)
+    xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    return os.path.join(xdg_data, basename)
+
+
+def current_client_status(edition=None):
+    """读取桌面端当前登录账号摘要（不解密、不联网），并匹配已绑定账号名。"""
+    if edition in (EDITION_CN, EDITION_AI):
+        auth_file = _client_auth_target(edition)
+        if not os.path.isfile(auth_file):
+            auth_file = None
+    else:
+        auth_file, _ = find_auth_file()
+    if not auth_file or not os.path.isfile(auth_file):
+        return {
+            "logged_in": False,
+            "auth_file": auth_file or "",
+            "uid": "",
+            "uid_full": "",
+            "edition": edition or EDITION_CN,
+            "bound_name": "",
+            "expires_at": "",
+            "format": "",
+        }
+    try:
+        session = load_session_retry(auth_file)
+        _validate_session(session)
+        kind = _token_format(session["auth"]["accessToken"])
+    except (OSError, ValueError, UnicodeError, AuthError):
+        return {
+            "logged_in": False,
+            "auth_file": auth_file,
+            "uid": "",
+            "uid_full": "",
+            "edition": edition or EDITION_CN,
+            "bound_name": "",
+            "expires_at": "",
+            "format": "invalid",
+        }
+    uid = session["account"].get("uid") or ""
+    detected_edition = _session_edition(session)
+    bound_name = ""
+    try:
+        registry = load_registry()
+        matched = [a["name"] for a in registry["accounts"] if a.get("uid") == uid]
+        if matched:
+            active = registry.get("active")
+            bound_name = active if active in matched else matched[0]
+    except AccountsError:
+        pass
+    return {
+        "logged_in": True,
+        "auth_file": auth_file,
+        "uid": _uid_hint(uid),
+        "uid_full": uid,
+        "edition": detected_edition,
+        "bound_name": bound_name,
+        "expires_at": _expires_text((session.get("auth") or {}).get("expiresAt")),
+        "format": kind,
+    }
+
+
+def auto_import_local_credentials():
+    """扫描本机已存在的 WorkBuddy/CodeBuddy 凭据，将尚未绑定的账号自动导入清单。
+
+    返回新导入的账号名列表；已绑定过的 UID 不会重复导入。
+    """
+    _, candidates = find_auth_file()
+    imported = []
+    seen_paths = set()
+    try:
+        existing_registry = load_registry()
+    except AccountsError:
+        return imported
+    existing_uids = {a.get("uid") for a in existing_registry["accounts"] if a.get("uid")}
+    existing_names = {a["name"].lower() for a in existing_registry["accounts"]}
+
+    for path in candidates:
+        if not path or not os.path.isfile(path):
+            continue
+        norm = os.path.normcase(os.path.abspath(path))
+        if norm in seen_paths:
+            continue
+        seen_paths.add(norm)
+        try:
+            session = load_session_retry(path)
+            _validate_session(session)
+            _token_format(session["auth"]["accessToken"])
+        except (OSError, ValueError, UnicodeError, AuthError):
+            continue
+        uid = session["account"].get("uid") or ""
+        if not uid or uid in existing_uids:
+            continue
+
+        edition = _session_edition(session)
+        lower_base = os.path.basename(path).lower()
+        if "coding-copilot" in lower_base:
+            base_name = "CodeBuddy-CLI"
+        elif edition == EDITION_AI:
+            base_name = "WorkBuddy-AI"
+        else:
+            base_name = "WorkBuddy"
+
+        candidate_name = base_name
+        if candidate_name.lower() in existing_names:
+            candidate_name = "%s-%s" % (base_name, uid[:4])
+        idx = 2
+        while candidate_name.lower() in existing_names:
+            candidate_name = "%s-%d" % (base_name, idx)
+            idx += 1
+
+        try:
+            bind_account(candidate_name, source=path, force=False)
+            imported.append(candidate_name)
+            existing_uids.add(uid)
+            existing_names.add(candidate_name.lower())
+        except AccountsError:
+            continue
+    return imported
+
+
+def _client_process_names(edition=EDITION_CN):
+    if sys.platform == "win32":
+        if edition == EDITION_AI:
+            return ("WorkBuddyAI.exe", "WorkBuddyAI-app.exe")
+        return ("WorkBuddy.exe", "WorkBuddy-app.exe")
+    if sys.platform == "darwin":
+        return ("WorkBuddy",)
+    return ("workbuddy", "WorkBuddy")
+
+
+def _stop_workbuddy_client(edition=EDITION_CN):
+    """尝试关闭正在运行的 WorkBuddy 客户端进程，避免文件独占或内存态回写。"""
+    if _env_flag("WORKBUDDY_NO_PROCESS_CONTROL"):
+        return False
+    names = _client_process_names(edition)
+    stopped = False
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if sys.platform == "win32":
+        for proc_name in names:
+            try:
+                res = subprocess.run(
+                    ["taskkill", "/F", "/IM", proc_name],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    creationflags=creationflags,
+                )
+                if res.returncode == 0:
+                    stopped = True
+            except (OSError, subprocess.SubprocessError):
+                pass
+    else:
+        for proc_name in names:
+            try:
+                res = subprocess.run(
+                    ["pkill", "-x", proc_name],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+                if res.returncode == 0:
+                    stopped = True
+            except (OSError, subprocess.SubprocessError):
+                pass
+    if stopped:
+        time.sleep(0.8)
+    return stopped
+
+
+def _launch_workbuddy_client(edition=EDITION_CN):
+    """异步拉起 WorkBuddy 客户端；找不到可执行文件时返回 (False, '')。"""
+    if _env_flag("WORKBUDDY_NO_PROCESS_CONTROL"):
+        return False, ""
+    try:
+        runtime = find_workbuddy_runtime(edition)
+    except AuthError:
+        return False, ""
+    # Windows 5.12.1+ 自动探测返回 versions/<ver>/WorkBuddy-app.exe，启动桌面端优先用根目录启动器
+    launch_exe = runtime
+    if sys.platform == "win32":
+        is_ver, _ = _runtime_version_info(runtime)
+        if is_ver:
+            _, root_exe, _ = RUNTIME_LAYOUTS[edition]
+            root_candidate = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(runtime))), root_exe)
+            if os.path.isfile(root_candidate):
+                launch_exe = root_candidate
+    try:
+        kwargs = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = (
+                getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
+        else:
+            kwargs["start_new_session"] = True
+        subprocess.Popen([launch_exe], **kwargs)
+        return True, launch_exe
+    except OSError:
+        return False, ""
+
+
+def _backup_client_auth(auth_path):
+    """在覆盖或移除客户端凭据前留一份回滚备份到 accounts/.last-client-backup.info。"""
+    if not auth_path or not os.path.isfile(auth_path):
+        return ""
+    try:
+        raw = read_credential_bytes(auth_path)
+    except OSError:
+        return ""
+    backup_path = os.path.join(accounts_dir(), ".last-client-backup.info")
+    try:
+        _atomic_write(backup_path, raw)
+        return backup_path
+    except OSError:
+        return ""
+
+
+def export_account(name, output=None, plaintext=False):
+    """导出指定账号（或 current）的凭据文件。
+
+    plaintext=False（默认）：原样复制 .info 文件（保留加密信封或明文格式），可在同系列客户端复用。
+    plaintext=True：解密 accessToken 后写出明文 JSON，可供无客户端环境复用（切勿公开分享）。
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise AccountsError("ERROR", "用法：signin.py export <账号名|current> [--output <文件>] [--plaintext]")
+    selector = name.strip()
+    if selector.lower() in RESERVED_ACCOUNT_NAMES:
+        src_path, _ = find_auth_file()
+        if not src_path:
+            raise _missing_auth_error()
+        label = "current"
+        entry = None
+    else:
+        entry = find_account(selector)
+        src_path = credential_path(entry)
+        label = entry["name"]
+        if not os.path.isfile(src_path):
+            raise AccountsError("MISSING", "账号「%s」的凭据副本已丢失，请重新登录并 bind --force" % label)
+
+    try:
+        raw = read_credential_bytes(src_path)
+        session = json.loads(raw.decode("utf-8"))
+        _validate_session(session)
+        kind = _token_format(session["auth"]["accessToken"])
+    except AuthError as e:
+        raise AccountsError("ERROR", "凭据无效，无法导出：%s" % e) from None
+    except (OSError, ValueError, UnicodeError) as e:
+        raise AccountsError("ERROR", "读取凭据失败（%s）" % type(e).__name__) from None
+
+    if entry and entry.get("uid") and session["account"]["uid"] != entry["uid"]:
+        raise AccountsError("AUTH_ERROR", AUTH_REASONS["UID_MISMATCH"])
+
+    out_format = kind
+    if plaintext:
+        try:
+            resolved = resolve_session(session)
+        except AuthError as e:
+            raise AccountsError(e.result, str(e), reason=e.reason) from None
+        export_bytes = (json.dumps(resolved, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        out_format = "plaintext"
+    else:
+        export_bytes = raw
+
+    if output:
+        out_path = os.path.abspath(os.path.expanduser(output))
+    else:
+        safe_label = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff._-]", "_", label)
+        suffix = "-plaintext.json" if plaintext else "-credential.info"
+        out_path = os.path.abspath(safe_label + suffix)
+
+    try:
+        _atomic_write(out_path, export_bytes, mode=0o600)
+    except OSError as e:
+        raise AccountsError("ERROR", "写出导出文件失败（%s）：%s" % (type(e).__name__, out_path)) from None
+
+    uid = session["account"].get("uid") or ""
+    edition = _session_edition(session)
+    mode_desc = "明文 JSON（含未加密 accessToken，请妥善保管）" if plaintext else "原样凭据（%s）" % out_format
+    return {
+        "account": label,
+        "uid": _uid_hint(uid),
+        "edition": edition,
+        "format": out_format,
+        "output": out_path,
+        "report": "已导出账号「%s」凭据至 %s（%s）" % (label, out_path, mode_desc),
+    }
+
+
+def import_account(name, source, force=False):
+    """从外部凭据文件导入并绑定为具名账号（bind --from 的语义别名）。"""
+    if not source or not os.fspath(source).strip():
+        raise AccountsError("ERROR", "用法：signin.py import <账号名> <凭据文件> [--force]")
+    return bind_account(name, source=source, force=force)
+
+
+BUNDLE_MAGIC = "workbuddy-accounts-v1"
+
+
+def export_accounts_bundle(output=None, plaintext=False, edition=None, names=None):
+    """将已绑定的全部或指定账号批量导出为单个 JSON 凭据包。
+
+    plaintext=False（默认）：保留各账号原始凭据格式（含加密信封）。
+    plaintext=True：解密每个账号的 accessToken 后写出明文包（切勿泄露）。
+    names：可选账号名集合，指定时仅导出这些账号。
+    """
+    registry = load_registry()
+    entries = registry["accounts"]
+    if names is not None:
+        allow = set(names)
+        entries = [e for e in entries if e["name"] in allow]
+    if not entries:
+        raise AccountsError("ERROR", "没有已绑定的账号可导出")
+
+    items = []
+    skipped = []
+    for entry in entries:
+        src_path = credential_path(entry)
+        if not os.path.isfile(src_path):
+            skipped.append("%s（凭据丢失）" % entry["name"])
+            continue
+        try:
+            raw = read_credential_bytes(src_path)
+            session = json.loads(raw.decode("utf-8"))
+            _validate_session(session)
+            kind = _token_format(session["auth"]["accessToken"])
+        except (OSError, ValueError, UnicodeError, AuthError):
+            skipped.append("%s（凭据无效）" % entry["name"])
+            continue
+
+        acc_edition = _session_edition(session)
+        if edition in (EDITION_CN, EDITION_AI) and acc_edition != edition:
+            continue
+
+        if plaintext:
+            try:
+                session_out = resolve_session(session)
+            except AuthError as e:
+                skipped.append("%s（解密失败：%s）" % (entry["name"], e.reason))
+                continue
+            item_format = "plaintext"
+        else:
+            session_out = session
+            item_format = kind
+
+        items.append({
+            "name": entry["name"],
+            "edition": acc_edition,
+            "format": item_format,
+            "session": session_out,
+        })
+
+    if not items:
+        detail = "；跳过：" + "、".join(skipped) if skipped else ""
+        raise AccountsError("ERROR", "没有可导出的有效账号%s" % detail)
+
+    bundle = {
+        "bundle": BUNDLE_MAGIC,
+        "exported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "plaintext": bool(plaintext),
+        "accounts": items,
+    }
+    if output:
+        out_path = os.path.abspath(os.path.expanduser(output))
+    else:
+        suffix = "-plaintext.json" if plaintext else "-bundle.json"
+        out_path = os.path.abspath("workbuddy-accounts" + suffix)
+
+    try:
+        _atomic_write(
+            out_path,
+            (json.dumps(bundle, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+            mode=0o600,
+        )
+    except OSError as e:
+        raise AccountsError("ERROR", "写出批量导出文件失败（%s）：%s" % (type(e).__name__, out_path)) from None
+
+    mode_desc = "明文包" if plaintext else "原样包"
+    skip_note = "（跳过 %d 个：%s）" % (len(skipped), "、".join(skipped)) if skipped else ""
+    return {
+        "count": len(items),
+        "skipped": skipped,
+        "plaintext": bool(plaintext),
+        "output": out_path,
+        "report": "已批量导出 %d 个账号至 %s（%s）%s" % (len(items), out_path, mode_desc, skip_note),
+    }
+
+
+def _safe_name_from_filename(path, fallback="account"):
+    stem = os.path.splitext(os.path.basename(path))[0]
+    stem = re.sub(r"-(credential|plaintext)$", "", stem, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff._-]", "_", stem).lstrip("._-")
+    if not cleaned:
+        cleaned = fallback
+    return cleaned[:32]
+
+
+def import_accounts_from_files(paths, force=False):
+    """批量导入一个或多个凭据文件（自动识别单账号 .info/.json 或批量导出 bundle JSON）。"""
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    paths = [os.fspath(p) for p in (paths or []) if os.fspath(p).strip()]
+    if not paths:
+        raise AccountsError("ERROR", "未提供要导入的凭据文件")
+
+    imported = []
+    skipped = []
+    errors = []
+
+    for path in paths:
+        if not os.path.isfile(path):
+            errors.append("%s（文件不存在）" % os.path.basename(path))
+            continue
+        try:
+            raw = read_credential_bytes(path)
+            data = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            errors.append("%s（不是合法 JSON）" % os.path.basename(path))
+            continue
+
+        # 识别批量凭据包
+        if isinstance(data, dict) and data.get("bundle") == BUNDLE_MAGIC and isinstance(data.get("accounts"), list):
+            for item in data["accounts"]:
+                if not isinstance(item, dict) or not isinstance(item.get("session"), dict):
+                    errors.append("包内条目无效")
+                    continue
+                name = str(item.get("name") or "").strip()
+                if not _valid_account_name(name):
+                    name = _safe_name_from_filename(name or "account")
+                tmp_fd, tmp_path = tempfile.mkstemp(prefix=".wb-imp-", suffix=".info")
+                try:
+                    with os.fdopen(tmp_fd, "wb") as f:
+                        f.write((json.dumps(item["session"], ensure_ascii=False) + "\n").encode("utf-8"))
+                    bind_account(name, source=tmp_path, force=force)
+                    imported.append(name)
+                except AccountsError as e:
+                    if not force and ("已绑定" in str(e) or "重复" in str(e)):
+                        skipped.append(name)
+                    else:
+                        errors.append("%s（%s）" % (name, e))
+                finally:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+            continue
+
+        # 单账号 .info / .json 文件
+        name = _safe_name_from_filename(path)
+        try:
+            bind_account(name, source=path, force=force)
+            imported.append(name)
+        except AccountsError as e:
+            if not force and ("已绑定" in str(e) or "重复" in str(e)):
+                skipped.append(name)
+            else:
+                errors.append("%s（%s）" % (name, e))
+
+    parts = ["已导入 %d 个" % len(imported)]
+    if skipped:
+        parts.append("跳过已存在 %d 个" % len(skipped))
+    if errors:
+        parts.append("失败 %d 个" % len(errors))
+    return {
+        "imported": imported,
+        "skipped": skipped,
+        "errors": errors,
+        "needs_attention": bool(errors) and not imported,
+        "report": "批量导入完成：" + "，".join(parts),
+    }
+
+
+def switch_client_account(name, restart=True, backup=True):
+    """将本机 WorkBuddy 桌面端的当前登录凭据切换为指定已绑定账号。"""
+    entry = find_account(name)
+    src_path = credential_path(entry)
+    if not os.path.isfile(src_path):
+        raise AccountsError("MISSING", "账号「%s」的凭据副本已丢失，请重新登录并 bind --force" % name)
+
+    try:
+        raw = read_credential_bytes(src_path)
+        session = json.loads(raw.decode("utf-8"))
+        _validate_session(session)
+        _token_format(session["auth"]["accessToken"])
+    except AuthError as e:
+        raise AccountsError("ERROR", "目标账号凭据无效，拒绝切换：%s" % e) from None
+    except (OSError, ValueError, UnicodeError) as e:
+        raise AccountsError("ERROR", "读取目标账号凭据失败（%s）" % type(e).__name__) from None
+
+    if entry.get("uid") and session["account"]["uid"] != entry["uid"]:
+        raise AccountsError("AUTH_ERROR", AUTH_REASONS["UID_MISMATCH"])
+
+    edition = _session_edition(session)
+    target_auth = _client_auth_target(edition)
+    backup_path = _backup_client_auth(target_auth) if backup else ""
+
+    stopped = _stop_workbuddy_client(edition)
+
+    last_err = None
+    for attempt in range(4):
+        try:
+            _atomic_write(target_auth, raw, mode=0o600)
+            last_err = None
+            break
+        except OSError as e:
+            last_err = e
+            if attempt < 3:
+                time.sleep(0.5)
+    if last_err is not None:
+        raise AccountsError("ERROR", "写入客户端凭据失败（%s），请先手动关闭 WorkBuddy 后重试"
+                            % type(last_err).__name__) from None
+
+    use_account(entry["name"])
+
+    launched = False
+    launch_exe = ""
+    if restart:
+        launched, launch_exe = _launch_workbuddy_client(edition)
+
+    tip = "并已重启客户端" if launched else ("；未自动重启客户端，请手动打开 WorkBuddy" if restart else "（未重启客户端）")
+    return {
+        "account": entry["name"],
+        "uid": _uid_hint(entry["uid"]),
+        "edition": edition,
+        "auth_file": target_auth,
+        "backup_file": backup_path,
+        "client_stopped": stopped,
+        "client_launched": launched,
+        "launch_exe": launch_exe,
+        "report": "已将 WorkBuddy（%s）切换为账号「%s」%s" % (edition.upper(), entry["name"], tip),
+    }
+
+
+def prepare_new_login(edition=None, restart=True, backup=True):
+    """本地无注销退出：备份并移除客户端凭据文件后重启客户端，以便登录新账号而不吊销旧快照。"""
+    if edition not in (EDITION_CN, EDITION_AI):
+        status = current_client_status()
+        edition = status.get("edition") or EDITION_CN
+    target_auth = _client_auth_target(edition)
+    backup_path = _backup_client_auth(target_auth) if backup else ""
+    stopped = _stop_workbuddy_client(edition)
+
+    removed = False
+    if os.path.isfile(target_auth):
+        last_err = None
+        for attempt in range(4):
+            try:
+                os.unlink(target_auth)
+                removed = True
+                last_err = None
+                break
+            except FileNotFoundError:
+                break
+            except OSError as e:
+                last_err = e
+                if attempt < 3:
+                    time.sleep(0.5)
+        if last_err is not None:
+            raise AccountsError("ERROR", "移除本地凭据失败（%s），请先手动关闭 WorkBuddy 后重试"
+                                % type(last_err).__name__) from None
+
+    launched = False
+    launch_exe = ""
+    if restart:
+        launched, launch_exe = _launch_workbuddy_client(edition)
+
+    tip = "已重启客户端进入登录页，登录新账号后点「绑定当前」即可" if launched else "请手动打开 WorkBuddy 登录新账号，再执行绑定"
+    return {
+        "edition": edition,
+        "auth_file": target_auth,
+        "backup_file": backup_path,
+        "credential_removed": removed,
+        "client_stopped": stopped,
+        "client_launched": launched,
+        "report": "已本地清除当前会话（未触发服务端注销，旧账号快照保持有效）；%s" % tip,
+    }
 
 
 def _missing_auth_error():
@@ -1551,6 +2174,248 @@ def _record_account_run(name, out, code, expected):
     except Exception:
         # 记状态是尽力而为：锁超时、磁盘满、清单损坏都不能拖垮本轮签到。
         return
+    # 顺带把本次已知的剩余积分写入独立缓存文件，不影响 accounts.json 结构。
+    if isinstance(out, dict) and out.get("remaining_credits") is not None:
+        _save_credits_cache_entry(name, out.get("remaining_credits"))
+
+
+CREDITS_CACHE_NAME = "credits_cache.json"
+
+
+def _credits_cache_path():
+    return os.path.join(accounts_dir(), CREDITS_CACHE_NAME)
+
+
+def load_credits_cache():
+    path = _credits_cache_path()
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_credits_cache_entry(name, credits, expire_ts=None):
+    if not name:
+        return
+    try:
+        cache = load_credits_cache()
+        item = cache.get(name) if isinstance(cache.get(name), dict) else {}
+        if credits is not None:
+            item["credits"] = credits
+        if expire_ts is not None:
+            item["credits_expire_ts"] = expire_ts
+        item["updated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        cache[name] = item
+        os.makedirs(accounts_dir(), exist_ok=True)
+        _atomic_write(
+            _credits_cache_path(),
+            (json.dumps(cache, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        )
+    except Exception:
+        return
+
+
+def _parse_timestamp_ms(value):
+    """兼容秒/毫秒时间戳与 ISO 日期字符串，统一转为毫秒时间戳；无法解析返回 None。"""
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if not math.isfinite(value) or value <= 0:
+            return None
+        # 小于 10^11 视为秒级时间戳
+        return float(value * 1000.0 if value < 1e11 else value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            num = float(text)
+            if math.isfinite(num) and num > 0:
+                return float(num * 1000.0 if num < 1e11 else num)
+        except ValueError:
+            pass
+        iso = text.replace("Z", "+00:00")
+        try:
+            return datetime.fromisoformat(iso).timestamp() * 1000.0
+        except ValueError:
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+                try:
+                    return datetime.strptime(text[:19], fmt).timestamp() * 1000.0
+                except ValueError:
+                    continue
+    return None
+
+
+def _extract_earliest_credit_expiry(body):
+    """从资源汇总响应中尽量提取最早的积分过期时间（毫秒时间戳），无则返回 None。"""
+    if not isinstance(body, dict):
+        return None
+    now_ms = time.time() * 1000.0
+    candidates = []
+
+    def visit(node):
+        if isinstance(node, dict):
+            # 若该包明确剩余积分为 0，则忽略它的过期时间
+            rem = None
+            for k in ("RemainCredits", "RemainingCredits", "Balance", "remain_credits", "balance", "credits"):
+                if k in node and isinstance(node[k], (int, float)):
+                    rem = node[k]
+                    break
+            if rem is None or rem > 0:
+                for k, v in node.items():
+                    kl = k.lower()
+                    if any(tok in kl for tok in ("expire", "expired", "validuntil", "valid_until", "endtime", "end_time")):
+                        ts = _parse_timestamp_ms(v)
+                        if ts is not None and ts >= now_ms - 86400 * 1000:
+                            candidates.append(ts)
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    visit(v)
+        elif isinstance(node, list):
+            for item in node:
+                visit(item)
+
+    visit(body)
+    return min(candidates) if candidates else None
+
+
+def _credential_expiry_ts(path):
+    try:
+        session = load_session(path)
+    except (OSError, ValueError, UnicodeError):
+        return None
+    auth = session.get("auth") if isinstance(session, dict) else None
+    return _parse_timestamp_ms(auth.get("expiresAt") if isinstance(auth, dict) else None)
+
+
+def all_client_statuses():
+    """同时检测国内版（CN）与海外版（AI）桌面端的当前登录状态。"""
+    return {
+        EDITION_CN: current_client_status(edition=EDITION_CN),
+        EDITION_AI: current_client_status(edition=EDITION_AI),
+    }
+
+
+def list_accounts_summary(edition=None):
+    """返回供面板使用的账号详情、总积分汇总与快过期时间戳。edition 指定时仅汇总该版本。"""
+    registry = load_registry()
+    cache = load_credits_cache()
+    rows = []
+    total_credits = 0.0
+    has_any_credits = False
+    now_ms = time.time() * 1000.0
+    expiring_soon_count = 0
+
+    for entry in registry["accounts"]:
+        path = credential_path(entry)
+        acc_edition = EDITION_CN
+        try:
+            if os.path.exists(path):
+                acc_edition = _session_edition(load_session(path))
+        except (OSError, ValueError, UnicodeError):
+            pass
+        if edition in (EDITION_CN, EDITION_AI) and acc_edition != edition:
+            continue
+
+        cred_exp_ts = _credential_expiry_ts(path)
+        cred_exp_text = _expires_text(cred_exp_ts) if cred_exp_ts else ""
+        cached = cache.get(entry["name"]) if isinstance(cache.get(entry["name"]), dict) else {}
+        credits_val = cached.get("credits")
+        if isinstance(credits_val, (int, float)) and not isinstance(credits_val, bool):
+            total_credits += float(credits_val)
+            has_any_credits = True
+        else:
+            credits_val = None
+
+        credit_exp_ts = _parse_timestamp_ms(cached.get("credits_expire_ts"))
+        credit_exp_text = _expires_text(credit_exp_ts) if credit_exp_ts else ""
+
+        # 取积分过期时间与凭据过期时间中更早者作为「快过期」排序依据
+        exp_candidates = [ts for ts in (credit_exp_ts, cred_exp_ts) if ts is not None]
+        soonest_ts = min(exp_candidates) if exp_candidates else None
+        days_left = None
+        if soonest_ts is not None:
+            days_left = (soonest_ts - now_ms) / (86400.0 * 1000.0)
+            if days_left <= 30:
+                expiring_soon_count += 1
+
+        rows.append({
+            "name": entry["name"],
+            "uid": _uid_hint(entry["uid"]),
+            "uid_full": entry["uid"],
+            "edition": acc_edition,
+            "endpoint": entry["endpoint"],
+            "active": entry["name"] == registry.get("active"),
+            "credential_exists": os.path.exists(path),
+            "expires_at": cred_exp_text,
+            "expires_ts": cred_exp_ts,
+            "credits": credits_val,
+            "credits_expire_at": credit_exp_text,
+            "credits_expire_ts": credit_exp_ts,
+            "soonest_expire_ts": soonest_ts,
+            "days_left": days_left,
+            "last_run_at": entry["last_run_at"],
+            "last_result": entry["last_result"],
+        })
+
+    if has_any_credits:
+        total_out = int(total_credits) if total_credits == int(total_credits) else round(total_credits, 2)
+    else:
+        total_out = None
+    return {
+        "count": len(rows),
+        "active": registry.get("active"),
+        "total_credits": total_out,
+        "expiring_soon_count": expiring_soon_count,
+        "accounts": rows,
+    }
+
+
+def refresh_all_credits(edition=None):
+    """只读拉取已绑定账号的当前剩余积分与积分过期时间，更新本地缓存。"""
+    _start_budget("status")
+    registry = load_registry()
+    updated = 0
+    failed = 0
+    for entry in registry["accounts"]:
+        path = credential_path(entry)
+        if not os.path.isfile(path):
+            failed += 1
+            continue
+        try:
+            session = load_session_retry(path)
+            _validate_session(session)
+            if edition in (EDITION_CN, EDITION_AI) and _session_edition(session) != edition:
+                continue
+            if entry.get("uid") and session["account"]["uid"] != entry["uid"]:
+                failed += 1
+                continue
+            session = resolve_session(session)
+            headers = build_headers(session)
+            endpoint = session_endpoint(session)
+            code, body = post(endpoint + "/billing/meter/get-user-resource-summary", headers, {})
+            if 200 <= code < 300 and _api_success(code, body):
+                bal = _format_credit_balance(dig(body, "TotalCredits"))
+                exp_ts = _extract_earliest_credit_expiry(body)
+                _save_credits_cache_entry(entry["name"], bal, expire_ts=exp_ts)
+                updated += 1
+            else:
+                failed += 1
+        except Exception:
+            failed += 1
+    summary = list_accounts_summary(edition=edition)
+    total = summary.get("total_credits")
+    total_str = f"，总积分 {total:,}" if isinstance(total, (int, float)) else ""
+    return {
+        "updated": updated,
+        "failed": failed,
+        "total_credits": total,
+        "report": f"已同步 {updated} 个账号积分{total_str}" + (f"（{failed} 个失败）" if failed else ""),
+    }
 
 
 def build_headers(session):
@@ -2973,9 +3838,11 @@ def run_daily(headers, endpoint):
 
 KNOWN_ACTIONS = ("auto", "silent", "growth", "silent-poll", "silent-growth",
                  "status", "claim", "all", "doctor",
-                 "accounts", "bind", "use", "unbind", "help")
-# 账号管理命令：只操作账号清单，不联网。
-ACCOUNT_ACTIONS = ("accounts", "bind", "use", "unbind")
+                 "accounts", "bind", "use", "unbind",
+                 "export", "export-all", "import", "import-batch", "switch", "logout-local", "help")
+# 账号管理命令：操作本地账号清单、凭据导入导出或桌面端切号，不走签到流程。
+ACCOUNT_ACTIONS = ("accounts", "bind", "use", "unbind",
+                   "export", "export-all", "import", "import-batch", "switch", "logout-local")
 # 轮转命令：绑定多个账号时，一个账号跑完自动切下一个。
 ROTATION_ACTIONS = ("auto", "silent", "growth", "silent-poll", "silent-growth")
 # 涉及签到或成长中心写操作的命令共享运行锁。status 和 doctor 可直接执行。
@@ -2990,20 +3857,26 @@ def _help_output():
         "signin.py accounts",
         "signin.py use <账号名>",
         "signin.py unbind <账号名>",
-    ], "report": "绑定多个账号后，auto/silent/growth/轮询会依次跑完全部账号；"
-                 "每个账号的凭据在 bind 时快照，重新登录后执行 bind <名字> --force 更新"}
+        "signin.py switch <账号名> [--no-restart] [--no-backup]",
+        "signin.py logout-local [--edition cn|ai] [--no-restart] [--no-backup]",
+        "signin.py export <账号名|current> [--output <文件路径>] [--plaintext]",
+        "signin.py import <账号名> <凭据文件> [--force]",
+    ], "report": "支持多账号轮转签到、WorkBuddy 桌面端一键切号、凭据导入/导出（原样或明文）与无注销登录新账号"}
 
 
-def _parse_argv(argv):
-    """把命令行拆成 (action, account, source, force)。
+def _parse_argv_full(argv):
+    """把命令行拆成 (action, account, source, force, options)。
 
     支持两种写法：`signin.py auto --account work` 与 `signin.py --account work auto`；
-    bind/use/unbind 的账号名也可以直接跟在命令后面。参数出错抛 ValueError，
+    bind/use/unbind/switch/export/import 的账号名也可以直接跟在命令后面。参数出错抛 ValueError，
     由 main() 统一变成一条 ERROR 汇报（silent 模式同样落盘）。
     """
     args = list(argv)
-    account = source = None
+    account = source = output = edition = None
     force = False
+    plaintext = False
+    no_restart = False
+    no_backup = False
     positional = []
     index = 0
     while index < len(args):
@@ -3022,10 +3895,30 @@ def _parse_argv(argv):
             source = args[index]
         elif arg.startswith("--from="):
             source = arg.split("=", 1)[1]
+        elif arg in ("--output", "-o"):
+            index += 1
+            if index >= len(args):
+                raise ValueError("--output 需要一个输出文件路径")
+            output = args[index]
+        elif arg.startswith("--output="):
+            output = arg.split("=", 1)[1]
+        elif arg == "--edition":
+            index += 1
+            if index >= len(args):
+                raise ValueError("--edition 需要 cn 或 ai")
+            edition = args[index]
+        elif arg.startswith("--edition="):
+            edition = arg.split("=", 1)[1]
         elif arg == "--force":
             force = True
+        elif arg == "--plaintext":
+            plaintext = True
+        elif arg == "--no-restart":
+            no_restart = True
+        elif arg == "--no-backup":
+            no_backup = True
         elif arg in ("-h", "--help", "help"):
-            return "help", None, None, False
+            return "help", None, None, False, {}
         elif arg.startswith("-"):
             raise ValueError("未知参数：%s" % arg)
         else:
@@ -3037,18 +3930,58 @@ def _parse_argv(argv):
         raise ValueError("--account 需要一个非空账号名")
     if source is not None and not source.strip():
         raise ValueError("--from 需要一个非空凭据文件路径")
+    if output is not None and not output.strip():
+        raise ValueError("--output 需要一个非空文件路径")
+    if edition is not None and edition.strip().lower() not in (EDITION_CN, EDITION_AI):
+        raise ValueError("--edition 仅支持 cn 或 ai")
+
     name = account
-    if action in ACCOUNT_ACTIONS:
+    extra_files = []
+    if action == "import":
+        if len(positional) > 1:
+            name = positional[1]
+        if len(positional) > 2:
+            if source is not None:
+                raise ValueError("参数过多：%s" % " ".join(positional[2:]))
+            source = positional[2]
+        if len(positional) > 3:
+            raise ValueError("参数过多：%s" % " ".join(positional[3:]))
+    elif action == "import-batch":
+        extra_files = list(positional[1:])
+        if source is not None:
+            extra_files.insert(0, source)
+    elif action in ACCOUNT_ACTIONS:
         if len(positional) > 1:
             name = positional[1]
         if len(positional) > 2:
             raise ValueError("参数过多：%s" % " ".join(positional[2:]))
     elif len(positional) > 1:
         raise ValueError("参数过多：%s" % " ".join(positional[1:]))
-    if force and action != "bind":
-        raise ValueError("--force 只用于 bind")
-    if source is not None and action != "bind":
-        raise ValueError("--from 只用于 bind")
+
+    if force and action not in ("bind", "import", "import-batch"):
+        raise ValueError("--force 只用于 bind / import / import-batch")
+    if source is not None and action not in ("bind", "import", "import-batch"):
+        raise ValueError("--from 只用于 bind / import / import-batch")
+    if (output is not None or plaintext) and action not in ("export", "export-all"):
+        raise ValueError("--output / --plaintext 只用于 export / export-all")
+    if (no_restart or no_backup) and action not in ("switch", "logout-local"):
+        raise ValueError("--no-restart / --no-backup 只用于 switch / logout-local")
+    if edition is not None and action not in ("logout-local", "export-all"):
+        raise ValueError("--edition 只用于 logout-local / export-all")
+
+    options = {
+        "output": output,
+        "plaintext": plaintext,
+        "restart": not no_restart,
+        "backup": not no_backup,
+        "edition": edition.strip().lower() if edition is not None else None,
+        "files": extra_files,
+    }
+    return action, name, source, force, options
+
+
+def _parse_argv(argv):
+    action, name, source, force, _ = _parse_argv_full(argv)
     return action, name, source, force
 
 
@@ -3056,13 +3989,13 @@ def main(argv=None):
     """薄壳：只负责取命令 + 兜住一切异常，保证 silent 模式下结果必定落盘。"""
     args = list(sys.argv[1:] if argv is None else argv)
     try:
-        action, account, source, force = _parse_argv(args)
+        action, account, source, force, options = _parse_argv_full(args)
     except ValueError as e:
         emit({"result": "ERROR", "report": "命令行参数无效：%s" % e, "needs_attention": True},
              args[0] if args else "auto")
         return 2
     try:
-        return _run(action, account, source, force)
+        return _run(action, account, source, force, options)
     except AuthError as e:
         emit(e.output(), action)
         return 1
@@ -3076,8 +4009,9 @@ def main(argv=None):
         return 2
 
 
-def _run_account_command(action, name, source, force):
-    """accounts / bind / use / unbind：只操作账号清单，不联网。"""
+def _run_account_command(action, name, source, force, options=None):
+    """accounts / bind / use / unbind / export / import / switch / logout-local。"""
+    options = options or {}
     try:
         if action == "accounts":
             out = dict(list_accounts(), result="ACCOUNTS")
@@ -3086,6 +4020,38 @@ def _run_account_command(action, name, source, force):
                 raise AccountsError("ERROR", "用法：signin.py bind <账号名> "
                                              "[--from <凭据文件>] [--force]")
             out = dict(bind_account(name, source, force), result="BOUND")
+        elif action == "import":
+            if not name or not source:
+                raise AccountsError("ERROR", "用法：signin.py import <账号名> <凭据文件> [--force]")
+            out = dict(import_account(name, source, force), result="IMPORTED")
+        elif action == "import-batch":
+            files = options.get("files") or []
+            if not files:
+                raise AccountsError("ERROR", "用法：signin.py import-batch <文件1> [文件2 ...] [--force]")
+            out = dict(import_accounts_from_files(files, force=force), result="IMPORTED_BATCH")
+        elif action == "export":
+            if not name:
+                raise AccountsError("ERROR", "用法：signin.py export <账号名|current> "
+                                             "[--output <文件路径>] [--plaintext]")
+            out = dict(export_account(name, output=options.get("output"),
+                                      plaintext=bool(options.get("plaintext"))),
+                       result="EXPORTED")
+        elif action == "export-all":
+            out = dict(export_accounts_bundle(output=options.get("output"),
+                                              plaintext=bool(options.get("plaintext")),
+                                              edition=options.get("edition")),
+                       result="EXPORTED_BATCH")
+        elif action == "switch":
+            if not name:
+                raise AccountsError("ERROR", "用法：signin.py switch <账号名> [--no-restart] [--no-backup]")
+            out = dict(switch_client_account(name, restart=options.get("restart", True),
+                                             backup=options.get("backup", True)),
+                       result="SWITCHED")
+        elif action == "logout-local":
+            out = dict(prepare_new_login(edition=options.get("edition"),
+                                         restart=options.get("restart", True),
+                                         backup=options.get("backup", True)),
+                       result="LOGGED_OUT_LOCAL")
         elif action == "use":
             if not name:
                 raise AccountsError("ERROR", "用法：signin.py use <账号名>")
@@ -3268,7 +4234,7 @@ def _run_rotation(action, contexts, warnings):
     return overall
 
 
-def _run(action, account=None, source=None, force=False):
+def _run(action, account=None, source=None, force=False, options=None):
     name = account
     # auto-all / silent-all 是显式写法，语义与绑定多账号后的 auto / silent 相同。
     if action in ("auto-all", "silent-all"):
@@ -3281,7 +4247,7 @@ def _run(action, account=None, source=None, force=False):
         return 2
 
     if action in ACCOUNT_ACTIONS:
-        return _run_account_command(action, name, source, force)
+        return _run_account_command(action, name, source, force, options)
 
     if action == "help":
         emit(_help_output(), action)
