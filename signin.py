@@ -75,6 +75,8 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime
 
 DEFAULT_ENDPOINT = "https://copilot.tencent.com"
+DEFAULT_KEEPALIVE_MODEL = "deepseek-v4.1-flash"
+DEFAULT_KEEPALIVE_MODEL_NAME = "Deepseek-V4.1-Flash"
 MINIPROGRAM_HEADERS = {"X-Client-Platform": "miniprogram"}
 GROWTH_REPORT_FIELDS = ("remaining_credits", "pending_activities")
 DEFAULT_CAMPAIGN_CODES = ("campaign_reporter_2026",)
@@ -2217,12 +2219,23 @@ def _record_account_run(name, out, code, expected):
     except Exception:
         # 记状态是尽力而为：锁超时、磁盘满、清单损坏都不能拖垮本轮签到。
         return
-    # 顺带把本次已知的剩余积分与今日新增收益写入独立缓存文件，不影响 accounts.json 结构。
+    # 顺带把本次已知的剩余积分、今日签到与活跃状态写入独立缓存文件，不影响 accounts.json 结构。
     if isinstance(out, dict):
         rem = out.get("remaining_credits")
         gained = as_int(out.get("credits_gained"), 0)
-        if rem is not None or gained > 0:
-            _save_credits_cache_entry(name, rem, gained_delta=gained if gained > 0 else 0)
+        res_code = str(out.get("result") or "").upper()
+        checked_in = True if res_code in ("CLAIMED", "ALREADY") else None
+        is_active = out.get("is_active")
+        if not isinstance(is_active, bool):
+            is_active = True if res_code in ("ACTIVATED", "ALREADY_ACTIVE") else None
+        # 只记录当月连续活跃天数 active_streak_days，绝不混用签到的 streak_days（跨月连签天数）
+        active_streak = out.get("active_streak_days")
+        if not isinstance(active_streak, int) or isinstance(active_streak, bool):
+            active_streak = None
+        if rem is not None or gained > 0 or checked_in is not None or is_active is not None or active_streak is not None:
+            _save_credits_cache_entry(name, rem, gained_delta=gained if gained > 0 else 0,
+                                      checked_in=checked_in, is_active=is_active,
+                                      streak_days=active_streak)
 
 
 CREDITS_CACHE_NAME = "credits_cache.json"
@@ -2252,21 +2265,30 @@ def _write_credits_cache(cache):
     )
 
 
-def _save_credits_cache_entry(name, credits=None, expire_ts=None, gained_delta=0):
+def _save_credits_cache_entry(name, credits=None, expire_ts=None, gained_delta=0,
+                              checked_in=None, is_active=None, status_date=None, streak_days=None):
     if not name:
         return
     try:
         cache = load_credits_cache()
         item = cache.get(name) if isinstance(cache.get(name), dict) else {}
+        today = status_date or date.today().isoformat()
         if credits is not None:
             item["credits"] = credits
         if expire_ts is not None:
             item["credits_expire_ts"] = expire_ts
         if gained_delta and gained_delta > 0:
-            today = date.today().isoformat()
             prev = as_int(item.get("today_gained"), 0) if item.get("today_gained_date") == today else 0
             item["today_gained_date"] = today
             item["today_gained"] = prev + as_int(gained_delta, 0)
+        if isinstance(checked_in, bool):
+            item["checked_in_date"] = today
+            item["checked_in"] = checked_in
+        if isinstance(is_active, bool):
+            item["active_date"] = today
+            item["is_active"] = is_active
+        if isinstance(streak_days, int) and not isinstance(streak_days, bool) and streak_days >= 0:
+            item["streak_days"] = streak_days
         item["updated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
         cache[name] = item
         _write_credits_cache(cache)
@@ -2364,6 +2386,9 @@ def list_accounts_summary(edition=None):
     has_any_credits = False
     now_ms = time.time() * 1000.0
     expiring_soon_count = 0
+    unchecked_count = 0
+    inactive_count = 0
+    today_str = date.today().isoformat()
 
     for entry in registry["accounts"]:
         path = credential_path(entry)
@@ -2389,7 +2414,6 @@ def list_accounts_summary(edition=None):
         credit_exp_ts = _parse_timestamp_ms(cached.get("credits_expire_ts"))
         credit_exp_text = _expires_text(credit_exp_ts) if credit_exp_ts else ""
 
-        # 取积分过期时间与凭据过期时间中更早者作为「快过期」排序依据
         exp_candidates = [ts for ts in (credit_exp_ts, cred_exp_ts) if ts is not None]
         soonest_ts = min(exp_candidates) if exp_candidates else None
         days_left = None
@@ -2398,12 +2422,29 @@ def list_accounts_summary(edition=None):
             if days_left <= 30:
                 expiring_soon_count += 1
 
-        today_str = date.today().isoformat()
         today_gained = (
             as_int(cached.get("today_gained"), 0)
             if cached.get("today_gained_date") == today_str
             else 0
         )
+        today_checked_in = (
+            bool(cached.get("checked_in"))
+            if cached.get("checked_in_date") == today_str and isinstance(cached.get("checked_in"), bool)
+            else None
+        )
+        today_active = (
+            bool(cached.get("is_active"))
+            if cached.get("active_date") == today_str and isinstance(cached.get("is_active"), bool)
+            else None
+        )
+        if today_checked_in is False:
+            unchecked_count += 1
+        if today_active is False:
+            inactive_count += 1
+
+        streak_days = cached.get("streak_days")
+        if not isinstance(streak_days, int) or isinstance(streak_days, bool) or streak_days < 0:
+            streak_days = None
 
         rows.append({
             "name": entry["name"],
@@ -2417,6 +2458,9 @@ def list_accounts_summary(edition=None):
             "expires_ts": cred_exp_ts,
             "credits": credits_val,
             "today_gained": today_gained,
+            "today_checked_in": today_checked_in,
+            "today_active": today_active,
+            "streak_days": streak_days,
             "credits_expire_at": credit_exp_text,
             "credits_expire_ts": credit_exp_ts,
             "soonest_expire_ts": soonest_ts,
@@ -2434,37 +2478,78 @@ def list_accounts_summary(edition=None):
         "active": registry.get("active"),
         "total_credits": total_out,
         "expiring_soon_count": expiring_soon_count,
+        "unchecked_count": unchecked_count,
+        "inactive_count": inactive_count,
         "accounts": rows,
     }
 
 
 def _fetch_single_account_credit(entry, edition=None):
-    """单账号只读查积分工作函数（供并发池调用，不写磁盘）。"""
+    """单账号只读查积分 + 今日签到状态 + 今日活跃状态 + 连续活跃天数（供并发池调用，不写磁盘）。"""
     path = credential_path(entry)
     if not os.path.isfile(path):
-        return entry["name"], False, None, None
+        return entry["name"], False, None, None, None, None, None, None
     try:
         session = load_session_retry(path)
         _validate_session(session)
         if edition in (EDITION_CN, EDITION_AI) and _session_edition(session) != edition:
-            return entry["name"], None, None, None  # 跳过非目标版本
+            return entry["name"], None, None, None, None, None, None, None
         if entry.get("uid") and session["account"]["uid"] != entry["uid"]:
-            return entry["name"], False, None, None
+            return entry["name"], False, None, None, None, None, None, None
         session = resolve_session(session)
         headers = build_headers(session)
         endpoint = session_endpoint(session)
+
+        ok = False
+        bal = None
+        exp_ts = None
+        checked_in = None
+        is_active = None
+        status_date = None
+        streak_days = None
+
         code, body = post(endpoint + "/billing/meter/get-user-resource-summary", headers, {})
         if 200 <= code < 300 and _api_success(code, body):
             bal = _format_credit_balance(dig(body, "TotalCredits"))
             exp_ts = _extract_earliest_credit_expiry(body)
-            return entry["name"], True, bal, exp_ts
+            ok = True
+
+        scode, sbody = post(endpoint + "/v2/billing/meter/checkin-activity-status", headers, {})
+        if 200 <= scode < 300 and _api_success(scode, sbody):
+            ci = dig(sbody, "today_checked_in")
+            if ci in (True, 1):
+                checked_in = True
+            elif ci in (False, 0):
+                checked_in = False
+            ok = True
+
+        hcode, hbody = get(endpoint + "/v2/activity/growth/heatmap", headers)
+        if 200 <= hcode < 300 and _api_success(hcode, hbody):
+            today_obj = dig(hbody, "today")
+            if isinstance(today_obj, dict):
+                if isinstance(today_obj.get("is_active"), bool):
+                    is_active = today_obj["is_active"]
+                elif isinstance(today_obj.get("score"), (int, float)):
+                    is_active = today_obj["score"] > 0
+                if isinstance(today_obj.get("date"), str) and today_obj["date"]:
+                    status_date = today_obj["date"]
+            ok = True
+
+        stcode, stbody = get(endpoint + "/v2/activity/growth/streak", headers)
+        if 200 <= stcode < 300 and _api_success(stcode, stbody):
+            st_obj = dig(stbody, "streak")
+            if isinstance(st_obj, dict) and isinstance(st_obj.get("days"), int) and not isinstance(st_obj.get("days"), bool):
+                streak_days = max(0, st_obj["days"])
+            ok = True
+
+        return entry["name"], ok, bal, exp_ts, checked_in, is_active, status_date, streak_days
     except Exception:
         pass
-    return entry["name"], False, None, None
+    return entry["name"], False, None, None, None, None, None, None
 
 
 def refresh_all_credits(edition=None, max_workers=3):
-    """并发只读拉取已绑定账号的当前剩余积分与过期时间，统一批量写入缓存。"""
+    """并发只读拉取已绑定账号的当前剩余积分、今日签到/活跃状态与连登天数，统一批量写入缓存。"""
     from concurrent.futures import ThreadPoolExecutor
 
     _start_budget("status")
@@ -2472,7 +2557,6 @@ def refresh_all_credits(edition=None, max_workers=3):
     entries = registry["accounts"]
     updated = 0
     failed = 0
-    results = []
     if len(entries) <= 1 or max_workers <= 1:
         results = [_fetch_single_account_credit(e, edition=edition) for e in entries]
     else:
@@ -2483,15 +2567,25 @@ def refresh_all_credits(edition=None, max_workers=3):
     cache = load_credits_cache()
     changed = False
     now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
-    for name, ok, bal, exp_ts in results:
+    fallback_today = date.today().isoformat()
+    for name, ok, bal, exp_ts, checked_in, is_active, status_date, streak_days in results:
         if ok is None:
             continue
         if ok:
             item = cache.get(name) if isinstance(cache.get(name), dict) else {}
+            today_d = status_date or fallback_today
             if bal is not None:
                 item["credits"] = bal
             if exp_ts is not None:
                 item["credits_expire_ts"] = exp_ts
+            if isinstance(checked_in, bool):
+                item["checked_in_date"] = today_d
+                item["checked_in"] = checked_in
+            if isinstance(is_active, bool):
+                item["active_date"] = today_d
+                item["is_active"] = is_active
+            if isinstance(streak_days, int) and streak_days >= 0:
+                item["streak_days"] = streak_days
             item["updated_at"] = now_iso
             cache[name] = item
             changed = True
@@ -2511,7 +2605,9 @@ def refresh_all_credits(edition=None, max_workers=3):
         "updated": updated,
         "failed": failed,
         "total_credits": total,
-        "report": f"已同步 {updated} 个账号积分{total_str}" + (f"（{failed} 个失败）" if failed else ""),
+        "unchecked_count": summary.get("unchecked_count", 0),
+        "inactive_count": summary.get("inactive_count", 0),
+        "report": f"已同步 {updated} 个账号状态与积分{total_str}" + (f"（{failed} 个失败）" if failed else ""),
     }
 
 
@@ -3880,6 +3976,127 @@ def run_auto(headers, endpoint):
     }
 
 
+def _post_stream_chat(url, headers, payload, timeout=REQUEST_TIMEOUT):
+    """发送 SSE 流式对话请求并读取完毕，返回 (http_code, raw_text_or_error)。"""
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    ctx = ssl.create_default_context()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            return resp.status, raw
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")[:500]
+    except urllib.error.URLError as e:
+        return CODE_NO_NETWORK, str(e.reason)
+    except Exception as e:
+        return CODE_NO_NETWORK, str(e)
+
+
+def run_keepalive(headers, endpoint, model=None):
+    """每日活跃保活：先查热力墙今日是否已活跃，未活跃才发 1 次极简流式对话点亮今日活跃。"""
+    if _budget_left() <= 1:
+        return 1, {"result": "TIMEOUT", "report": "时间预算不足，跳过今日活跃检查"}
+
+    hcode, hbody = get(endpoint + "/v2/activity/growth/heatmap", headers)
+    if hcode in (401, 403):
+        return 1, _auth_failure(hcode, "查今日活跃状态")
+    if hcode in (CODE_NO_NETWORK, CODE_BUDGET_OUT):
+        return 1, {"result": "NETWORK" if hcode == CODE_NO_NETWORK else "TIMEOUT",
+                   "report": "查今日活跃状态失败（网络或超时）"}
+    if not _api_success(hcode, hbody):
+        return 1, {"result": "ERROR", "http": hcode,
+                   "report": "查今日活跃状态失败（HTTP %s）" % hcode}
+
+    today_obj = dig(hbody, "today") or {}
+    is_active = today_obj.get("is_active")
+    if not isinstance(is_active, bool):
+        score = today_obj.get("score")
+        is_active = isinstance(score, (int, float)) and score > 0
+    if is_active:
+        return 0, {"result": "ALREADY_ACTIVE", "is_active": True,
+                   "score": today_obj.get("score"), "report": "今日已活跃"}
+
+    chosen_model = (model or os.environ.get("WORKBUDDY_KEEPALIVE_MODEL") or DEFAULT_KEEPALIVE_MODEL).strip()
+    model_name = DEFAULT_KEEPALIVE_MODEL_NAME if chosen_model == DEFAULT_KEEPALIVE_MODEL else chosen_model
+    req_id = uuid.uuid4().hex
+    conv_id = str(uuid.uuid4())
+    chat_headers = dict(headers)
+    chat_headers.update({
+        "Accept": "text/event-stream, application/json",
+        "User-Agent": "WorkBuddy/5.12.3",
+        "X-Product": "SaaS",
+        "X-Client-Product": "WorkBuddy",
+        "X-IDE-Type": "WorkBuddy",
+        "X-IDE-Name": "WorkBuddy",
+        "X-IDE-Version": "5.12.3",
+        "X-Conversation-ID": conv_id,
+        "X-Session-ID": conv_id,
+        "X-Conversation-Message-ID": req_id,
+        "X-Conversation-Request-ID": req_id,
+        "X-Request-Id": req_id,
+        "X-Agent-Intent": "craft",
+        "X-Agent-Runtime": "local-agent",
+    })
+    growth_event = json.dumps([{
+        "eventCode": "chat_request_send",
+        "id": conv_id,
+        "extra": {
+            "inputLength": 2,
+            "requestModelId": chosen_model,
+            "requestModelName": model_name,
+            "mode": "craft",
+            "command": "",
+            "expertId": "",
+        },
+    }], ensure_ascii=False)
+    payload = {
+        "model": chosen_model,
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 8,
+        "stream": True,
+        "extra_vars": {"growthEvent": growth_event},
+    }
+    ccode, craw = _post_stream_chat(
+        endpoint + "/v2/chat/completions", chat_headers, payload,
+        timeout=max(5, min(REQUEST_TIMEOUT, _budget_left())),
+    )
+    if ccode in (401, 403):
+        return 1, _auth_failure(ccode, "发送活跃对话")
+    if ccode in (CODE_NO_NETWORK, CODE_BUDGET_OUT) or not (200 <= ccode < 300):
+        return 1, {"result": "ERROR", "http": ccode, "is_active": False,
+                   "report": "今日活跃对话失败（HTTP %s）" % ccode}
+
+    # 轻量回查确认热力墙点亮状态与当月连续活跃天数
+    active_now = True
+    score_now = None
+    active_streak_days = None
+    if _budget_left() > 3:
+        time.sleep(1.5)
+        hcode2, hbody2 = get(endpoint + "/v2/activity/growth/heatmap", headers)
+        if 200 <= hcode2 < 300 and _api_success(hcode2, hbody2):
+            today2 = dig(hbody2, "today") or {}
+            if isinstance(today2.get("is_active"), bool):
+                active_now = today2["is_active"]
+            score_now = today2.get("score")
+        stcode, stbody = get(endpoint + "/v2/activity/growth/streak", headers)
+        if 200 <= stcode < 300 and _api_success(stcode, stbody):
+            st_obj = dig(stbody, "streak")
+            if isinstance(st_obj, dict) and isinstance(st_obj.get("days"), int) and not isinstance(st_obj.get("days"), bool):
+                active_streak_days = max(0, st_obj["days"])
+
+    out = {
+        "result": "ACTIVATED" if active_now else "SENT",
+        "is_active": active_now,
+        "score": score_now,
+        "model": chosen_model,
+        "report": "已完成今日活跃对话（%s）" % chosen_model,
+    }
+    if active_streak_days is not None:
+        out["active_streak_days"] = active_streak_days
+    return 0, out
+
+
 def run_daily(headers, endpoint):
     """一轮完整的日常：查状态→未签才领→再跑成长中心。返回 (退出码, 输出, 是否空跑)。
 
@@ -3913,6 +4130,8 @@ def run_daily(headers, endpoint):
                           "report": "成长中心异常（%s: %s）" % (type(e).__name__, e)}
     out["growth"] = gout.get("report")
     out["growth_result"] = gout.get("result")
+    if isinstance(gout.get("streak_days"), int) and not isinstance(gout.get("streak_days"), bool):
+        out["active_streak_days"] = gout["streak_days"]
     if "step" in gout:
         out["growth_step"] = gout["step"]
     out.update({key: gout[key] for key in GROWTH_REPORT_FIELDS if key in gout})
@@ -3934,6 +4153,7 @@ def run_daily(headers, endpoint):
 
 
 KNOWN_ACTIONS = ("auto", "silent", "growth", "silent-poll", "silent-growth",
+                 "keepalive", "daily-all",
                  "status", "claim", "all", "doctor",
                  "accounts", "bind", "use", "unbind",
                  "export", "export-all", "import", "import-batch", "switch", "logout-local", "help")
@@ -3941,7 +4161,7 @@ KNOWN_ACTIONS = ("auto", "silent", "growth", "silent-poll", "silent-growth",
 ACCOUNT_ACTIONS = ("accounts", "bind", "use", "unbind",
                    "export", "export-all", "import", "import-batch", "switch", "logout-local")
 # 轮转命令：绑定多个账号时，一个账号跑完自动切下一个。
-ROTATION_ACTIONS = ("auto", "silent", "growth", "silent-poll", "silent-growth")
+ROTATION_ACTIONS = ("auto", "silent", "growth", "silent-poll", "silent-growth", "keepalive", "daily-all")
 # 涉及签到或成长中心写操作的命令共享运行锁。status 和 doctor 可直接执行。
 RUN_LOCK_ACTIONS = ROTATION_ACTIONS + ("claim", "all")
 
@@ -4183,6 +4403,30 @@ def _dispatch(action, headers, endpoint):
     if action == "growth":
         code, out = run_growth(headers, endpoint)
         out["needs_attention"] = code != 0
+        return code, out, False, []
+
+    if action == "keepalive":
+        code, out = run_keepalive(headers, endpoint)
+        out["needs_attention"] = code != 0
+        return code, out, out.get("result") == "ALREADY_ACTIVE", []
+
+    if action == "daily-all":
+        code, out, quiet = run_daily(headers, endpoint)
+        if out.get("result") not in ("NO_SESSION", "AUTH_REJECTED", "FORBIDDEN", "NETWORK", "TIMEOUT"):
+            kcode, kout = run_keepalive(headers, endpoint)
+            out["keepalive"] = kout.get("report")
+            out["keepalive_result"] = kout.get("result")
+            if isinstance(kout.get("is_active"), bool):
+                out["is_active"] = kout["is_active"]
+            if isinstance(kout.get("active_streak_days"), int):
+                out["active_streak_days"] = kout["active_streak_days"]
+            if kout.get("result") == "ACTIVATED":
+                out["report"] += "；" + kout["report"]
+            elif kcode != 0:
+                out["report"] += "；" + (kout.get("report") or "活跃失败")
+                if code == 0:
+                    code = kcode
+                    out["needs_attention"] = True
         return code, out, False, []
 
     # 以下为交互式调试命令，输出原始返回。走 emit 而非 print，这样非法配置的

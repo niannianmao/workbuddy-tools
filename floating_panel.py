@@ -27,39 +27,129 @@ APP_TITLE = "WorkBuddy 助手"
 ORB_SIZE = 52
 ORB_PEEK = 12          # 贴边隐藏时在屏幕边缘露出的像素宽度
 EDGE_SNAP_DIST = 20    # 拖动松手时距屏幕左右边缘 <= 该值则自动吸附贴边
-PANEL_WIDTH = 372
-PANEL_HEIGHT = 432
+PANEL_WIDTH = 392
+PANEL_HEIGHT = 468
 CHROMA_KEY = "#010203"
 DEFAULT_AUTO_HOURS = 4
+DEFAULT_KEEPALIVE_HOUR = 9
 
-# 现代深色 Slate 主题
-BG_MAIN = "#0F1117"
-BG_SURFACE = "#151822"
-BG_CARD = "#191E2B"
-BG_CARD_HOVER = "#21283B"
-BG_CARD_ACTIVE = "#132622"
-BG_CARD_ACTIVE_HOVER = "#17312B"
-BG_INPUT = "#1E2433"
-BG_BTN = "#232A3B"
-BG_BTN_HOVER = "#2E3850"
-BG_TOAST = "#1E293B"
-BORDER_SUBTLE = "#232939"
-BORDER_ACTIVE = "#1E5A46"
-ORB_FILL = "#161B26"
-ORB_RING = "#334155"
+# 双主题调色板（暗黑 Slate / 明亮 Crisp）
+THEMES = {
+    "dark": {
+        "BG_MAIN": "#0F1117",
+        "BG_SURFACE": "#151822",
+        "BG_CARD": "#191E2B",
+        "BG_CARD_HOVER": "#21283B",
+        "BG_CARD_ACTIVE": "#132622",
+        "BG_CARD_ACTIVE_HOVER": "#17312B",
+        "BG_INPUT": "#1E2433",
+        "BG_BTN": "#232A3B",
+        "BG_BTN_HOVER": "#2E3850",
+        "BG_TOAST": "#1E293B",
+        "BORDER_SUBTLE": "#232939",
+        "BORDER_ACTIVE": "#1E5A46",
+        "ORB_FILL": "#161B26",
+        "ORB_RING": "#334155",
+        "ACCENT": "#3B82F6",
+        "ACCENT_HOVER": "#2563EB",
+        "ACCENT_FG": "#FFFFFF",
+        "GOLD_BG": "#2B2212",
+        "GOLD_FG": "#FBBF24",
+        "SUCCESS": "#10B981",
+        "SUCCESS_BG": "#0F2E25",
+        "SUCCESS_BG_HOVER": "#163F33",
+        "WARNING": "#F59E0B",
+        "WARN_BG": "#33260E",
+        "WARN_BG_HOVER": "#423212",
+        "DANGER": "#EF4444",
+        "DANGER_BG": "#3B1518",
+        "DANGER_SOFT": "#F87171",
+        "DANGER_HOVER": "#DC2626",
+        "TEXT_PRIMARY": "#F3F4F6",
+        "TEXT_SECONDARY": "#9CA3AF",
+        "TEXT_MUTED": "#64748B",
+        "TEXT_HEADER": "#475569",
+        "PILL_BG": "#1A202E",
+        "PILL_HOVER": "#2B354B",
+        "PILL_BORDER": "#2A3347",
+        "PILL_DISABLED": "#2D364A",
+    },
+    "light": {
+        "BG_MAIN": "#F4F6FA",
+        "BG_SURFACE": "#FFFFFF",
+        "BG_CARD": "#FFFFFF",
+        "BG_CARD_HOVER": "#F8FAFC",
+        "BG_CARD_ACTIVE": "#ECFDF5",
+        "BG_CARD_ACTIVE_HOVER": "#D1FAE5",
+        "BG_INPUT": "#F1F5F9",
+        "BG_BTN": "#EEF2F6",
+        "BG_BTN_HOVER": "#E2E8F0",
+        "BG_TOAST": "#FFFFFF",
+        "BORDER_SUBTLE": "#E2E8F0",
+        "BORDER_ACTIVE": "#6EE7B7",
+        "ORB_FILL": "#FFFFFF",
+        "ORB_RING": "#CBD5E1",
+        "ACCENT": "#2563EB",
+        "ACCENT_HOVER": "#1D4ED8",
+        "ACCENT_FG": "#FFFFFF",
+        "GOLD_BG": "#FEF3C7",
+        "GOLD_FG": "#B45309",
+        "SUCCESS": "#059669",
+        "SUCCESS_BG": "#ECFDF5",
+        "SUCCESS_BG_HOVER": "#D1FAE5",
+        "WARNING": "#F59E0B",
+        "WARN_BG": "#FEF3C7",
+        "WARN_BG_HOVER": "#FDE68A",
+        "DANGER": "#DC2626",
+        "DANGER_BG": "#FEE2E2",
+        "DANGER_SOFT": "#DC2626",
+        "DANGER_HOVER": "#B91C1C",
+        "TEXT_PRIMARY": "#0F172A",
+        "TEXT_SECONDARY": "#475569",
+        "TEXT_MUTED": "#94A3B8",
+        "TEXT_HEADER": "#94A3B8",
+        "PILL_BG": "#F1F5F9",
+        "PILL_HOVER": "#E2E8F0",
+        "PILL_BORDER": "#CBD5E1",
+        "PILL_DISABLED": "#CBD5E1",
+    },
+}
 
-ACCENT = "#3B82F6"
-ACCENT_HOVER = "#2563EB"
-GOLD_BG = "#2B2212"
-GOLD_FG = "#FBBF24"
-SUCCESS = "#10B981"
-SUCCESS_BG = "#0F2E25"
-WARNING = "#F59E0B"
-DANGER = "#EF4444"
-DANGER_HOVER = "#DC2626"
-TEXT_PRIMARY = "#F3F4F6"
-TEXT_SECONDARY = "#9CA3AF"
-TEXT_MUTED = "#64748B"
+THEME_MODES = ("system", "light", "dark")
+THEME_LABELS = {"system": "跟随系统", "light": "明亮", "dark": "暗黑"}
+THEME_ICONS = {"system": "◐", "light": "☀", "dark": "☾"}
+
+
+def _detect_system_theme():
+    """检测操作系统明暗主题（Windows 注册表 AppsUseLightTheme，兜底 dark）。"""
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                return "light" if int(val) == 1 else "dark"
+        except Exception:
+            pass
+    return "dark"
+
+
+def _resolve_theme(mode):
+    if mode == "light":
+        return "light"
+    if mode == "dark":
+        return "dark"
+    return _detect_system_theme()
+
+
+def _apply_theme_globals(resolved):
+    palette = THEMES.get(resolved, THEMES["dark"])
+    globals().update(palette)
+
+
+_apply_theme_globals("dark")
 
 FONT_FAMILY = "Microsoft YaHei UI" if sys.platform == "win32" else (
     "PingFang SC" if sys.platform == "darwin" else "Sans"
@@ -143,6 +233,9 @@ def _load_config():
     defaults = {
         "auto_signin": True,
         "interval_hours": DEFAULT_AUTO_HOURS,
+        "auto_keepalive": False,
+        "keepalive_hour": DEFAULT_KEEPALIVE_HOUR,
+        "theme": "system",  # "system" | "light" | "dark"
         "orb_x": None,
         "orb_y": None,
         "dock_edge": None,  # "left" | "right" | None
@@ -155,7 +248,6 @@ def _load_config():
             data = json.load(f)
         if isinstance(data, dict):
             defaults.update({k: data[k] for k in defaults if k in data})
-            # 兼容旧配置的 interval_minutes
             if "interval_hours" not in data and isinstance(data.get("interval_minutes"), (int, float)):
                 defaults["interval_hours"] = max(1, min(24, int(round(data["interval_minutes"] / 60.0))))
     except (OSError, ValueError):
@@ -164,6 +256,10 @@ def _load_config():
         defaults["interval_hours"] = max(1, min(24, int(defaults["interval_hours"])))
     except (TypeError, ValueError):
         defaults["interval_hours"] = DEFAULT_AUTO_HOURS
+    try:
+        defaults["keepalive_hour"] = max(0, min(23, int(defaults["keepalive_hour"])))
+    except (TypeError, ValueError):
+        defaults["keepalive_hour"] = DEFAULT_KEEPALIVE_HOUR
     return defaults
 
 
@@ -269,10 +365,14 @@ class FloatingOrbApp:
         self.panel_h = self._px(PANEL_HEIGHT)
 
         self.cfg = _load_config()
+        self.theme_mode = self.cfg.get("theme") if self.cfg.get("theme") in THEME_MODES else "system"
+        self.resolved_theme = _resolve_theme(self.theme_mode)
+        _apply_theme_globals(self.resolved_theme)
         self.busy = False
         self.logs = []
         self.next_auto_at = datetime.now() + timedelta(seconds=15) if self.cfg.get("auto_signin", True) else None
         self.last_midnight_date = datetime.now().date()
+        self.last_keepalive_date = None
         self.panel_visible = False
         self._orb_hovered = False
         self._dragging = False
@@ -289,6 +389,8 @@ class FloatingOrbApp:
         self._overlay = None
         self._accounts_cache = []
         self._total_credits = None
+        self._unchecked_count = 0
+        self._inactive_count = 0
         self._client_status = {}
         self._active_menu = None
 
@@ -358,18 +460,25 @@ class FloatingOrbApp:
 
         self.orb_menu = tk.Menu(
             self.root, tearoff=0, bg=BG_CARD, fg=TEXT_PRIMARY,
-            activebackground=ACCENT, activeforeground=TEXT_PRIMARY,
+            activebackground=ACCENT, activeforeground=ACCENT_FG,
             font=(FONT_FAMILY, 9), bd=0
         )
         self.quick_switch_menu = tk.Menu(
             self.orb_menu, tearoff=0, bg=BG_CARD, fg=TEXT_PRIMARY,
-            activebackground=ACCENT, activeforeground=TEXT_PRIMARY,
+            activebackground=ACCENT, activeforeground=ACCENT_FG,
+            font=(FONT_FAMILY, 9), bd=0
+        )
+        self.theme_menu = tk.Menu(
+            self.orb_menu, tearoff=0, bg=BG_CARD, fg=TEXT_PRIMARY,
+            activebackground=ACCENT, activeforeground=ACCENT_FG,
             font=(FONT_FAMILY, 9), bd=0
         )
         self.orb_menu.add_cascade(label="快速切号", menu=self.quick_switch_menu)
+        self.orb_menu.add_cascade(label="外观主题", menu=self.theme_menu)
         self.orb_menu.add_separator()
-        self.orb_menu.add_command(label="全部签到", command=lambda: self.run_signin_async(None))
-        self.orb_menu.add_command(label="刷新全部积分", command=lambda: self.action_refresh_credits(silent=False))
+        self.orb_menu.add_command(label="全部签到 / 活跃", command=lambda: self.run_signin_async(None, action="daily-all"))
+        self.orb_menu.add_command(label="仅执行今日活跃", command=lambda: self.run_signin_async(None, action="keepalive"))
+        self.orb_menu.add_command(label="刷新全部状态与积分", command=lambda: self.action_refresh_credits(silent=False))
         self.orb_menu.add_command(label="查看运行日志", command=self.show_logs_dialog)
         self.orb_menu.add_separator()
         self.orb_menu.add_command(label="退出悬浮球", command=self.on_close)
@@ -389,6 +498,7 @@ class FloatingOrbApp:
         s = self.orb_size
         pad = self._px(3)
         ring_w = max(2, int(round(2.4 * self.scale)))
+        b_w = max(1, int(round(1.5 * self.scale)))
         self._orb_items["ring"] = c.create_oval(
             pad, pad, s - pad, s - pad,
             fill=ORB_FILL, outline=ORB_RING, width=ring_w
@@ -398,17 +508,37 @@ class FloatingOrbApp:
             text="WB", fill=TEXT_PRIMARY,
             font=(FONT_FAMILY, 11, "bold")
         )
+        # 左下角：客户端登录状态小绿点
         self._orb_items["dot"] = c.create_oval(
-            s - self._px(15), s - self._px(15), s - self._px(5), s - self._px(5),
+            self._px(4), s - self._px(14), self._px(14), s - self._px(4),
             fill=TEXT_MUTED, outline=ORB_FILL, width=max(1, self._px(2))
         )
+        # 左上角：总账号数（蓝）
         self._orb_items["badge_bg"] = c.create_oval(
-            s - self._px(19), self._px(2), s - self._px(2), self._px(19),
-            fill=ACCENT, outline=ORB_FILL, width=max(1, int(round(1.5 * self.scale))), state="hidden"
+            self._px(1), self._px(1), self._px(18), self._px(18),
+            fill=ACCENT, outline=ORB_FILL, width=b_w, state="hidden"
         )
         self._orb_items["badge_txt"] = c.create_text(
-            s - self._px(10.5), self._px(10.5), text="",
-            fill=TEXT_PRIMARY, font=(FONT_FAMILY, 7, "bold"), state="hidden"
+            self._px(9.5), self._px(9.5), text="",
+            fill=ACCENT_FG, font=(FONT_FAMILY, 7, "bold"), state="hidden"
+        )
+        # 右上角：未活跃数量（黄）
+        self._orb_items["inact_bg"] = c.create_oval(
+            s - self._px(18), self._px(1), s - self._px(1), self._px(18),
+            fill=WARNING, outline=ORB_FILL, width=b_w, state="hidden"
+        )
+        self._orb_items["inact_txt"] = c.create_text(
+            s - self._px(9.5), self._px(9.5), text="",
+            fill="#111827", font=(FONT_FAMILY, 7, "bold"), state="hidden"
+        )
+        # 右下角：未签到数量（红）
+        self._orb_items["unchk_bg"] = c.create_oval(
+            s - self._px(18), s - self._px(18), s - self._px(1), s - self._px(1),
+            fill=DANGER, outline=ORB_FILL, width=b_w, state="hidden"
+        )
+        self._orb_items["unchk_txt"] = c.create_text(
+            s - self._px(9.5), s - self._px(9.5), text="",
+            fill=ACCENT_FG, font=(FONT_FAMILY, 7, "bold"), state="hidden"
         )
 
     def _draw_orb(self):
@@ -419,16 +549,27 @@ class FloatingOrbApp:
             ACCENT if self._edge_hidden else ORB_RING
         )
         dot_color = SUCCESS if self._client_status.get("logged_in") else TEXT_MUTED
-        c.itemconfigure(self._orb_items["ring"], outline=ring_color)
-        c.itemconfigure(self._orb_items["dot"], fill=dot_color)
-        count = len(self._accounts_cache)
-        if count > 0 and not self._edge_hidden:
-            badge = str(count) if count < 10 else "9+"
-            c.itemconfigure(self._orb_items["badge_bg"], state="normal")
-            c.itemconfigure(self._orb_items["badge_txt"], text=badge, state="normal")
-        else:
-            c.itemconfigure(self._orb_items["badge_bg"], state="hidden")
-            c.itemconfigure(self._orb_items["badge_txt"], state="hidden")
+        c.itemconfigure(self._orb_items["ring"], fill=ORB_FILL, outline=ring_color)
+        c.itemconfigure(self._orb_items["label"], fill=TEXT_PRIMARY)
+        c.itemconfigure(self._orb_items["dot"], fill=dot_color, outline=ORB_FILL)
+        c.itemconfigure(self._orb_items["badge_bg"], fill=ACCENT, outline=ORB_FILL)
+        c.itemconfigure(self._orb_items["badge_txt"], fill=ACCENT_FG)
+        c.itemconfigure(self._orb_items["inact_bg"], fill=WARNING, outline=ORB_FILL)
+        c.itemconfigure(self._orb_items["unchk_bg"], fill=DANGER, outline=ORB_FILL)
+        c.itemconfigure(self._orb_items["unchk_txt"], fill=ACCENT_FG)
+
+        def set_badge(bg_k, txt_k, num):
+            if num > 0 and not self._edge_hidden:
+                val = str(num) if num < 10 else "9+"
+                c.itemconfigure(self._orb_items[bg_k], state="normal")
+                c.itemconfigure(self._orb_items[txt_k], text=val, state="normal")
+            else:
+                c.itemconfigure(self._orb_items[bg_k], state="hidden")
+                c.itemconfigure(self._orb_items[txt_k], state="hidden")
+
+        set_badge("badge_bg", "badge_txt", len(self._accounts_cache))
+        set_badge("unchk_bg", "unchk_txt", self._unchecked_count)
+        set_badge("inact_bg", "inact_txt", self._inactive_count)
 
     def _cancel_anim(self):
         if self._anim_job is not None:
@@ -597,16 +738,111 @@ class FloatingOrbApp:
                 command=lambda n=name: self.request_switch(n),
             )
 
+    def _rebuild_theme_menu(self):
+        self.theme_menu.delete(0, "end")
+        for mode in THEME_MODES:
+            icon = THEME_ICONS[mode]
+            label = THEME_LABELS[mode]
+            mark = "✓ " if self.theme_mode == mode else "   "
+            self.theme_menu.add_command(
+                label=f"{mark}{icon} {label}",
+                command=lambda m=mode: self.set_theme_mode(m),
+            )
+
     def _on_orb_right_click(self, event):
         self._cancel_hover()
         self._reveal_from_edge()
+        self._sync_system_theme()
         self._rebuild_quick_switch_menu()
+        self._rebuild_theme_menu()
         self._begin_modal()
         try:
             self.orb_menu.tk_popup(event.x_root, event.y_root)
         finally:
             self.orb_menu.grab_release()
             self._end_modal()
+
+    # ---- 双主题（暗黑 / 明亮 / 跟随系统）实时热切换 ----
+
+    def set_theme_mode(self, mode, toast=True):
+        if mode not in THEME_MODES:
+            mode = "system"
+        self.theme_mode = mode
+        self.cfg["theme"] = mode
+        _save_config(self.cfg)
+        new_resolved = _resolve_theme(mode)
+        changed = (new_resolved != self.resolved_theme)
+        self.resolved_theme = new_resolved
+        if changed:
+            self._apply_live_theme()
+        else:
+            self._update_theme_button()
+        if toast:
+            if mode == "system":
+                cur_label = THEME_LABELS.get(new_resolved, new_resolved)
+                self._show_toast(f"主题：跟随系统（当前{cur_label}）")
+            else:
+                self._show_toast(f"已切换为{THEME_LABELS[mode]}主题")
+
+    def cycle_theme_mode(self):
+        idx = THEME_MODES.index(self.theme_mode) if self.theme_mode in THEME_MODES else 0
+        next_mode = THEME_MODES[(idx + 1) % len(THEME_MODES)]
+        self.set_theme_mode(next_mode, toast=True)
+
+    def _sync_system_theme(self):
+        if self.theme_mode != "system":
+            return
+        detected = _detect_system_theme()
+        if detected != self.resolved_theme:
+            self.resolved_theme = detected
+            self._apply_live_theme()
+
+    def _update_theme_button(self):
+        btn = getattr(self, "theme_btn", None)
+        if btn is not None:
+            try:
+                btn.configure(text=THEME_ICONS.get(self.theme_mode, "◐"))
+            except tk.TclError:
+                pass
+
+    def _apply_live_theme(self):
+        """零重启热切换主题：更新全局调色板、圆球/菜单配色，并无闪烁重建面板。"""
+        _apply_theme_globals(self.resolved_theme)
+        if sys.platform != "win32":
+            try:
+                self.root.configure(bg=BG_MAIN)
+                self.orb_canvas.configure(bg=BG_MAIN)
+            except tk.TclError:
+                pass
+        for m in (self.orb_menu, self.quick_switch_menu, self.theme_menu):
+            try:
+                m.configure(
+                    bg=BG_CARD, fg=TEXT_PRIMARY,
+                    activebackground=ACCENT, activeforeground=ACCENT_FG
+                )
+            except tk.TclError:
+                pass
+        self._draw_orb()
+
+        was_visible = self.panel_visible
+        self._hide_toast()
+        self._close_overlay()
+        self._card_widgets = {}
+        self._last_render_key = None
+        try:
+            self.panel.destroy()
+        except tk.TclError:
+            pass
+        self.panel_visible = False
+        self._build_panel_window()
+        self.refresh_data(force_render=True)
+        if was_visible:
+            self._position_panel()
+            self.panel.deiconify()
+            self.panel.lift()
+            self.panel.focus_force()
+            self.panel_visible = True
+            self._draw_orb()
 
     # ---- 悬浮展开 / 移出自动收起（多屏安全） ----
 
@@ -648,7 +884,7 @@ class FloatingOrbApp:
         if self._modal_open > 0 or self._overlay is not None or not self.panel_visible:
             return
         try:
-            if self.panel.focus_get() == self.hours_entry:
+            if self.panel.focus_get() in (self.hours_entry, self.ka_hour_entry):
                 return
         except tk.TclError:
             pass
@@ -673,8 +909,16 @@ class FloatingOrbApp:
 
     # ---- UI 辅助组件 ----
 
-    def _make_btn(self, parent, text, command, bg=BG_BTN, fg=TEXT_PRIMARY,
-                  hover=BG_BTN_HOVER, padx=10, pady=4, font_size=9, bold=False, width=None):
+    def _make_btn(self, parent, text, command, bg=None, fg=None,
+                  hover=None, hover_fg=None, padx=10, pady=4, font_size=9, bold=False, width=None):
+        if bg is None:
+            bg = BG_BTN
+        if hover is None:
+            hover = BG_BTN_HOVER
+        if fg is None:
+            fg = ACCENT_FG if bg in (ACCENT, DANGER) else TEXT_PRIMARY
+        if hover_fg is None:
+            hover_fg = ACCENT_FG if hover in (ACCENT, ACCENT_HOVER, DANGER, DANGER_HOVER) else fg
         weight = "bold" if bold else "normal"
         btn = tk.Button(
             parent,
@@ -683,7 +927,7 @@ class FloatingOrbApp:
             bg=bg,
             fg=fg,
             activebackground=hover,
-            activeforeground=fg,
+            activeforeground=hover_fg,
             relief="flat",
             bd=0,
             cursor="hand2",
@@ -694,8 +938,10 @@ class FloatingOrbApp:
         )
         btn._base_bg = bg
         btn._hover_bg = hover
-        btn.bind("<Enter>", lambda _e, b=btn: b.configure(bg=b._hover_bg))
-        btn.bind("<Leave>", lambda _e, b=btn: b.configure(bg=b._base_bg))
+        btn._base_fg = fg
+        btn._hover_fg = hover_fg
+        btn.bind("<Enter>", lambda _e, b=btn: b.configure(bg=b._hover_bg, fg=b._hover_fg))
+        btn.bind("<Leave>", lambda _e, b=btn: b.configure(bg=b._base_bg, fg=b._base_fg))
         return btn
 
     def _set_btn_colors(self, btn, bg, hover, fg=None):
@@ -703,6 +949,8 @@ class FloatingOrbApp:
         btn._hover_bg = hover
         cfg = {"bg": bg, "activebackground": hover}
         if fg is not None:
+            btn._base_fg = fg
+            btn._hover_fg = fg
             cfg["fg"] = fg
             cfg["activeforeground"] = fg
         btn.configure(**cfg)
@@ -721,7 +969,7 @@ class FloatingOrbApp:
         self.shell = tk.Frame(self.panel, bg=BG_MAIN)
         self.shell.pack(fill="both", expand=True, padx=1, pady=1)
 
-        # ===== 1. 顶部精简状态栏 =====
+        # ===== 1. 顶部精简状态栏（第一行核心标题与总积分；第二行状态摘要） =====
         header = tk.Frame(self.shell, bg=BG_SURFACE)
         header.pack(fill="x")
 
@@ -743,22 +991,39 @@ class FloatingOrbApp:
             title_row, text="✦ --", bg=GOLD_BG, fg=GOLD_FG,
             font=(FONT_FAMILY, 8, "bold"), padx=6, pady=1
         )
-        self.total_credits_pill.pack(side="left", padx=(7, 0))
+        self.total_credits_pill.pack(side="left", padx=(8, 0))
+
+        # 第二行：账号数 + 未签(红) + 未活(黄) 或 全部完成(绿)
+        sub_row = tk.Frame(left_head, bg=BG_SURFACE)
+        sub_row.pack(fill="x", pady=(4, 0))
 
         self.count_pill = tk.Label(
-            title_row, text="0号", bg=BG_BTN, fg=TEXT_SECONDARY,
+            sub_row, text="0 账号", bg=BG_BTN, fg=TEXT_SECONDARY,
             font=(FONT_FAMILY, 7), padx=5, pady=1
         )
-        self.count_pill.pack(side="left", padx=(5, 0))
+        self.count_pill.pack(side="left")
 
-        self.client_line_lbl = tk.Label(
-            left_head, text="检测中…", bg=BG_SURFACE, fg=TEXT_SECONDARY,
-            font=(FONT_FAMILY, 8), anchor="w"
+        self.unchecked_pill = tk.Label(
+            sub_row, text="", bg=DANGER_BG, fg=DANGER_SOFT,
+            font=(FONT_FAMILY, 7, "bold"), padx=5, pady=1
         )
-        self.client_line_lbl.pack(fill="x", pady=(2, 0))
+        self.inactive_pill = tk.Label(
+            sub_row, text="", bg=WARN_BG, fg=GOLD_FG,
+            font=(FONT_FAMILY, 7, "bold"), padx=5, pady=1
+        )
+        self.all_done_pill = tk.Label(
+            sub_row, text="✓ 今日已全部完成", bg=SUCCESS_BG, fg=SUCCESS,
+            font=(FONT_FAMILY, 7, "bold"), padx=6, pady=1
+        )
 
         right_head = tk.Frame(header_inner, bg=BG_SURFACE)
         right_head.pack(side="right", anchor="n")
+
+        self.theme_btn = self._make_btn(
+            right_head, THEME_ICONS.get(self.theme_mode, "◐"), self.cycle_theme_mode,
+            bg=BG_SURFACE, fg=TEXT_SECONDARY, hover=BG_BTN, padx=5, pady=1, font_size=10
+        )
+        self.theme_btn.pack(side="left", padx=1)
 
         self._make_btn(
             right_head, "↻", lambda: self.action_refresh_credits(silent=False),
@@ -779,7 +1044,7 @@ class FloatingOrbApp:
 
         # ===== 2. 快捷动作条（绑定 / 导入 / 导出） =====
         toolbar = tk.Frame(self.shell, bg=BG_MAIN)
-        toolbar.pack(fill="x", padx=10, pady=(8, 7))
+        toolbar.pack(fill="x", padx=10, pady=(8, 6))
         toolbar.grid_columnconfigure((0, 1, 2), weight=1, uniform="tb")
 
         self._make_btn(
@@ -797,11 +1062,113 @@ class FloatingOrbApp:
             bg=BG_CARD, fg=TEXT_PRIMARY, hover=BG_CARD_HOVER, padx=4, pady=4, font_size=8
         ).grid(row=0, column=2, sticky="ew", padx=(3, 0))
 
-        # ===== 3. 精致单行账号列表 =====
+        # ===== 2b. 极细微表头（与下方卡片列像素级对齐） =====
+        col_head = tk.Frame(self.shell, bg=BG_MAIN)
+        col_head.pack(fill="x", padx=19, pady=(0, 4))
+
+        ch_name = tk.Frame(col_head, bg=BG_MAIN, width=self._px(100), height=self._px(14))
+        ch_name.pack_propagate(False)
+        ch_name.pack(side="left")
+        tk.Label(ch_name, text="账号", bg=BG_MAIN, fg=TEXT_HEADER, font=(FONT_FAMILY, 7), anchor="w").pack(side="left", padx=(10, 0))
+
+        ch_cred = tk.Frame(col_head, bg=BG_MAIN, width=self._px(58), height=self._px(14))
+        ch_cred.pack_propagate(False)
+        ch_cred.pack(side="left", padx=(4, 0))
+        tk.Label(ch_cred, text="积分", bg=BG_MAIN, fg=TEXT_HEADER, font=(FONT_FAMILY, 7), anchor="w").pack(side="left")
+
+        tk.Label(col_head, text="月连活", bg=BG_MAIN, fg=TEXT_HEADER, font=(FONT_FAMILY, 7), anchor="w").pack(side="left", padx=(4, 0))
+        tk.Label(col_head, text="操作", bg=BG_MAIN, fg=TEXT_HEADER, font=(FONT_FAMILY, 7), anchor="e").pack(side="right", padx=(0, 12))
+
+        # ===== 4. 对称底栏：先于中间列表 pack(side="bottom")，确保永不被列表挤出视口 =====
+        footer = tk.Frame(self.shell, bg=BG_SURFACE)
+        footer.pack(fill="x", side="bottom")
+        tk.Frame(self.shell, bg=BORDER_SUBTLE, height=1).pack(fill="x", side="bottom")
+
+        foot_body = tk.Frame(footer, bg=BG_SURFACE)
+        foot_body.pack(fill="x", padx=12, pady=9)
+
+        # 左侧主操作按钮（垂直居中）
+        self.signin_all_btn = self._make_btn(
+            foot_body, "✦ 签到 / 活跃", lambda: self.run_signin_async(None, action="daily-all"),
+            bg=ACCENT, hover=ACCENT_HOVER, padx=13, pady=12, font_size=9, bold=True
+        )
+        self.signin_all_btn.pack(side="left", fill="y")
+
+        # 右侧双定时区（上下两行严格对齐）
+        sched_col = tk.Frame(foot_body, bg=BG_SURFACE)
+        sched_col.pack(side="right")
+
+        toggle_w = self._px(82)
+        input_w = self._px(88)
+        row_h = self._px(24)
+
+        # 定时行 1：自动签到 + 每 [4] 时
+        s_row1 = tk.Frame(sched_col, bg=BG_SURFACE)
+        s_row1.pack(fill="x", pady=(0, 4))
+
+        sw1 = tk.Frame(s_row1, bg=BG_SURFACE, width=toggle_w, height=row_h)
+        sw1.pack_propagate(False)
+        sw1.pack(side="left", padx=(0, 5))
+        self.auto_toggle_btn = self._make_btn(
+            sw1, "", self.toggle_auto_signin,
+            bg=SUCCESS_BG, fg=SUCCESS, hover=SUCCESS_BG_HOVER, padx=0, pady=0, font_size=8, bold=True
+        )
+        self.auto_toggle_btn.pack(fill="both", expand=True)
+
+        hour_box = tk.Frame(s_row1, bg=BG_INPUT, width=input_w, height=row_h,
+                            highlightbackground=BORDER_SUBTLE, highlightthickness=1)
+        hour_box.pack_propagate(False)
+        hour_box.pack(side="left")
+
+        tk.Label(hour_box, text="每", bg=BG_INPUT, fg=TEXT_MUTED, font=(FONT_FAMILY, 8)).pack(side="left", padx=(7, 2))
+        self.hours_var = tk.StringVar(value=str(self.cfg.get("interval_hours", DEFAULT_AUTO_HOURS)))
+        self.hours_entry = tk.Entry(
+            hour_box, textvariable=self.hours_var, width=2, justify="center",
+            bg=BG_INPUT, fg=TEXT_PRIMARY, insertbackground=ACCENT,
+            relief="flat", bd=0, font=(FONT_FAMILY, 8, "bold")
+        )
+        self.hours_entry.pack(side="left", fill="y", expand=True)
+        self.hours_entry.bind("<FocusIn>", lambda _e: (self._cancel_hide(), hour_box.configure(highlightbackground=ACCENT)))
+        self.hours_entry.bind("<FocusOut>", lambda _e: (hour_box.configure(highlightbackground=BORDER_SUBTLE), self.commit_interval_hours()))
+        self.hours_entry.bind("<Return>", lambda _e: (self.commit_interval_hours(), self.panel.focus_set()))
+        tk.Label(hour_box, text="小时", bg=BG_INPUT, fg=TEXT_MUTED, font=(FONT_FAMILY, 8)).pack(side="right", padx=(2, 7))
+
+        # 定时行 2：定时活跃 + 每天 [09] 点
+        s_row2 = tk.Frame(sched_col, bg=BG_SURFACE)
+        s_row2.pack(fill="x")
+
+        sw2 = tk.Frame(s_row2, bg=BG_SURFACE, width=toggle_w, height=row_h)
+        sw2.pack_propagate(False)
+        sw2.pack(side="left", padx=(0, 5))
+        self.keepalive_toggle_btn = self._make_btn(
+            sw2, "", self.toggle_auto_keepalive,
+            bg=BG_BTN, fg=TEXT_MUTED, hover=BG_BTN_HOVER, padx=0, pady=0, font_size=8, bold=True
+        )
+        self.keepalive_toggle_btn.pack(fill="both", expand=True)
+
+        ka_time_box = tk.Frame(s_row2, bg=BG_INPUT, width=input_w, height=row_h,
+                               highlightbackground=BORDER_SUBTLE, highlightthickness=1)
+        ka_time_box.pack_propagate(False)
+        ka_time_box.pack(side="left")
+
+        tk.Label(ka_time_box, text="每天", bg=BG_INPUT, fg=TEXT_MUTED, font=(FONT_FAMILY, 8)).pack(side="left", padx=(6, 1))
+        self.ka_hour_var = tk.StringVar(value=f"{int(self.cfg.get('keepalive_hour', DEFAULT_KEEPALIVE_HOUR)):02d}")
+        self.ka_hour_entry = tk.Entry(
+            ka_time_box, textvariable=self.ka_hour_var, width=2, justify="center",
+            bg=BG_INPUT, fg=TEXT_PRIMARY, insertbackground=ACCENT,
+            relief="flat", bd=0, font=(FONT_FAMILY, 8, "bold")
+        )
+        self.ka_hour_entry.pack(side="left", fill="y", expand=True)
+        self.ka_hour_entry.bind("<FocusIn>", lambda _e: (self._cancel_hide(), ka_time_box.configure(highlightbackground=ACCENT)))
+        self.ka_hour_entry.bind("<FocusOut>", lambda _e: (ka_time_box.configure(highlightbackground=BORDER_SUBTLE), self.commit_keepalive_hour()))
+        self.ka_hour_entry.bind("<Return>", lambda _e: (self.commit_keepalive_hour(), self.panel.focus_set()))
+        tk.Label(ka_time_box, text="点", bg=BG_INPUT, fg=TEXT_MUTED, font=(FONT_FAMILY, 8)).pack(side="right", padx=(1, 7))
+
+        # ===== 3. 精致单行账号列表（最后 pack 填充剩余空间，Canvas height=1 防止撑爆底栏） =====
         list_wrap = tk.Frame(self.shell, bg=BG_MAIN)
         list_wrap.pack(fill="both", expand=True, padx=10, pady=(0, 6))
 
-        self.canvas = tk.Canvas(list_wrap, bg=BG_MAIN, highlightthickness=0, bd=0)
+        self.canvas = tk.Canvas(list_wrap, bg=BG_MAIN, highlightthickness=0, bd=0, height=1)
         self.accounts_inner = tk.Frame(self.canvas, bg=BG_MAIN)
 
         self.accounts_inner.bind(
@@ -816,56 +1183,8 @@ class FloatingOrbApp:
         self.canvas.pack(fill="both", expand=True)
         self.panel.bind("<MouseWheel>", self._on_mousewheel)
 
-        # ===== 4. 舒适底栏：全部签到 + 自动签到开关 + 自定义小时输入 =====
-        tk.Frame(self.shell, bg=BORDER_SUBTLE, height=1).pack(fill="x")
-
-        footer = tk.Frame(self.shell, bg=BG_SURFACE)
-        footer.pack(fill="x", side="bottom")
-
-        foot_row = tk.Frame(footer, bg=BG_SURFACE)
-        foot_row.pack(fill="x", padx=12, pady=10)
-
-        self.signin_all_btn = self._make_btn(
-            foot_row, "✦ 全部签到", lambda: self.run_signin_async(None),
-            bg=ACCENT, hover=ACCENT_HOVER, padx=14, pady=6, font_size=9, bold=True
-        )
-        self.signin_all_btn.pack(side="left")
-
-        auto_group = tk.Frame(foot_row, bg=BG_SURFACE)
-        auto_group.pack(side="right")
-
-        self.auto_toggle_btn = self._make_btn(
-            auto_group, "", self.toggle_auto_signin,
-            bg=SUCCESS_BG, fg=SUCCESS, hover="#163F33", padx=11, pady=6, font_size=9, bold=True
-        )
-        self.auto_toggle_btn.pack(side="left", padx=(0, 6))
-
-        # 自定义小时输入胶囊：每 [ 4 ] h
-        hour_box = tk.Frame(auto_group, bg=BG_INPUT, highlightbackground=BORDER_SUBTLE, highlightthickness=1)
-        hour_box.pack(side="left")
-
-        tk.Label(
-            hour_box, text="每", bg=BG_INPUT, fg=TEXT_MUTED,
-            font=(FONT_FAMILY, 8), padx=4
-        ).pack(side="left")
-
-        self.hours_var = tk.StringVar(value=str(self.cfg.get("interval_hours", DEFAULT_AUTO_HOURS)))
-        self.hours_entry = tk.Entry(
-            hour_box, textvariable=self.hours_var, width=3, justify="center",
-            bg=BG_INPUT, fg=TEXT_PRIMARY, insertbackground=ACCENT,
-            relief="flat", bd=0, font=(FONT_FAMILY, 9, "bold")
-        )
-        self.hours_entry.pack(side="left", pady=5)
-        self.hours_entry.bind("<FocusIn>", lambda _e: (self._cancel_hide(), hour_box.configure(highlightbackground=ACCENT)))
-        self.hours_entry.bind("<FocusOut>", lambda _e: (hour_box.configure(highlightbackground=BORDER_SUBTLE), self.commit_interval_hours()))
-        self.hours_entry.bind("<Return>", lambda _e: (self.commit_interval_hours(), self.panel.focus_set()))
-
-        tk.Label(
-            hour_box, text="时", bg=BG_INPUT, fg=TEXT_MUTED,
-            font=(FONT_FAMILY, 8), padx=4
-        ).pack(side="left")
-
         self._sync_auto_button()
+        self._sync_keepalive_button()
 
         # 轻量浮层 Toast
         self.toast_lbl = tk.Label(
@@ -878,10 +1197,19 @@ class FloatingOrbApp:
         enabled = bool(self.cfg.get("auto_signin", True))
         if enabled:
             self.auto_toggle_btn.configure(text="● 自动签到")
-            self._set_btn_colors(self.auto_toggle_btn, SUCCESS_BG, "#163F33", SUCCESS)
+            self._set_btn_colors(self.auto_toggle_btn, SUCCESS_BG, SUCCESS_BG_HOVER, SUCCESS)
         else:
             self.auto_toggle_btn.configure(text="○ 自动签到")
             self._set_btn_colors(self.auto_toggle_btn, BG_BTN, BG_BTN_HOVER, TEXT_MUTED)
+
+    def _sync_keepalive_button(self):
+        enabled = bool(self.cfg.get("auto_keepalive", False))
+        if enabled:
+            self.keepalive_toggle_btn.configure(text="● 定时活跃")
+            self._set_btn_colors(self.keepalive_toggle_btn, WARN_BG, WARN_BG_HOVER, GOLD_FG)
+        else:
+            self.keepalive_toggle_btn.configure(text="○ 定时活跃")
+            self._set_btn_colors(self.keepalive_toggle_btn, BG_BTN, BG_BTN_HOVER, TEXT_MUTED)
 
     def toggle_auto_signin(self):
         enabled = not bool(self.cfg.get("auto_signin", True))
@@ -895,6 +1223,17 @@ class FloatingOrbApp:
         else:
             self.next_auto_at = None
             self._show_toast("已关闭自动签到")
+
+    def toggle_auto_keepalive(self):
+        enabled = not bool(self.cfg.get("auto_keepalive", False))
+        self.cfg["auto_keepalive"] = enabled
+        _save_config(self.cfg)
+        self._sync_keepalive_button()
+        hour = int(self.cfg.get("keepalive_hour", DEFAULT_KEEPALIVE_HOUR))
+        if enabled:
+            self._show_toast(f"已开启定时活跃（每天 {hour:02d}:00）")
+        else:
+            self._show_toast("已关闭定时活跃")
 
     def commit_interval_hours(self):
         raw = self.hours_var.get().strip()
@@ -911,11 +1250,24 @@ class FloatingOrbApp:
                 self.next_auto_at = datetime.now() + timedelta(hours=val)
             self._show_toast(f"自动签到间隔已设为每 {val} 小时")
 
+    def commit_keepalive_hour(self):
+        raw = self.ka_hour_var.get().strip()
+        try:
+            val = int(raw)
+        except ValueError:
+            val = int(self.cfg.get("keepalive_hour", DEFAULT_KEEPALIVE_HOUR))
+        val = max(0, min(23, val))
+        self.ka_hour_var.set(f"{val:02d}")
+        if val != int(self.cfg.get("keepalive_hour", DEFAULT_KEEPALIVE_HOUR)):
+            self.cfg["keepalive_hour"] = val
+            _save_config(self.cfg)
+            self._show_toast(f"定时活跃时间已设为每天 {val:02d}:00")
+
     def _show_toast(self, msg, duration_ms=2400):
         short = msg if len(msg) <= 32 else msg[:31] + "…"
         self.toast_lbl.configure(text=short)
         if self.panel_visible:
-            self.toast_lbl.place(relx=0.5, rely=1.0, y=-48, anchor="s")
+            self.toast_lbl.place(relx=0.5, rely=1.0, y=-self._px(78), anchor="s")
             self.toast_lbl.lift()
         if self._toast_job is not None:
             try:
@@ -939,6 +1291,20 @@ class FloatingOrbApp:
 
     # ---- 统一暗色内嵌弹层（绑定 / 导出 / 解绑确认） ----
 
+    def _compute_panel_height(self, for_overlay=False):
+        """根据账号数量动态计算紧凑面板高度（2–7 行紧贴伸缩，避免底部大片空白）。"""
+        count = len(self._accounts_cache)
+        visible_rows = max(2, min(7, count if count > 0 else 2))
+        # 顶栏 + 工具条 + 微表头 + 底栏 + 边距 约 218px，每张单行卡约 42px
+        base_h = 218 + visible_rows * 42
+        if for_overlay:
+            base_h = max(base_h, 340)
+        return self._px(base_h)
+
+    def _ensure_overlay_height(self):
+        if self.panel_visible:
+            self._position_panel(min_height=self._px(340))
+
     def _close_overlay(self):
         if self._overlay is not None:
             try:
@@ -946,7 +1312,85 @@ class FloatingOrbApp:
             except tk.TclError:
                 pass
             self._overlay = None
-            self._schedule_hide_check(420)
+            if self.panel_visible:
+                self._position_panel()
+                try:
+                    self.panel.focus_force()
+                except tk.TclError:
+                    pass
+
+    def open_import_overwrite_overlay(self, paths, res):
+        """统一暗色风格的内嵌导入覆盖确认层，彻底消除系统白框。"""
+        self._close_overlay()
+        self._cancel_hide()
+        self._ensure_overlay_height()
+
+        overlay = tk.Frame(self.shell, bg=BG_MAIN)
+        overlay.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        overlay.lift()
+        self._overlay = overlay
+
+        top = tk.Frame(overlay, bg=BG_SURFACE)
+        top.pack(fill="x")
+        top_in = tk.Frame(top, bg=BG_SURFACE)
+        top_in.pack(fill="x", padx=12, pady=9)
+        tk.Label(
+            top_in, text="覆盖已存在账号", bg=BG_SURFACE, fg=WARNING,
+            font=(FONT_FAMILY, 9, "bold")
+        ).pack(side="left")
+        self._make_btn(
+            top_in, "×", self._close_overlay,
+            bg=BG_SURFACE, fg=TEXT_SECONDARY, hover=BG_BTN, padx=6, pady=1, font_size=10
+        ).pack(side="right")
+        tk.Frame(overlay, bg=BORDER_SUBTLE, height=1).pack(fill="x")
+
+        body = tk.Frame(overlay, bg=BG_MAIN)
+        body.pack(fill="both", expand=True, padx=14, pady=18)
+
+        skipped_names = "、".join((res.get("skipped") or [])[:8])
+        tk.Label(
+            body, text=res.get("report") or "部分账号已存在",
+            bg=BG_MAIN, fg=TEXT_PRIMARY, font=(FONT_FAMILY, 9, "bold"), anchor="w"
+        ).pack(fill="x")
+        tk.Label(
+            body,
+            text=f"已存在账号：{skipped_names}\n是否使用新导入的凭据强制覆盖更新它们？",
+            bg=BG_MAIN, fg=TEXT_SECONDARY, font=(FONT_FAMILY, 8),
+            anchor="w", wraplength=self.panel_w - 36, justify="left"
+        ).pack(fill="x", pady=(8, 0))
+
+        tk.Frame(overlay, bg=BORDER_SUBTLE, height=1).pack(fill="x")
+        foot = tk.Frame(overlay, bg=BG_SURFACE)
+        foot.pack(fill="x", side="bottom")
+        btn_bar = tk.Frame(foot, bg=BG_SURFACE)
+        btn_bar.pack(fill="x", padx=12, pady=8)
+
+        def keep_existing():
+            self._close_overlay()
+            self._log(res["report"])
+            self.refresh_data(force_render=True)
+            self.root.after(300, lambda: self.action_refresh_credits(silent=True))
+
+        self._make_btn(
+            btn_bar, "跳过已存在", keep_existing,
+            bg=BG_BTN, fg=TEXT_SECONDARY, hover=BG_BTN_HOVER, padx=12, pady=4, font_size=8
+        ).pack(side="left")
+
+        def force_overwrite():
+            try:
+                res2 = signin.import_accounts_from_files(list(paths), force=True)
+                self._close_overlay()
+                self._log(res2["report"])
+                self.refresh_data(force_render=True)
+                self.root.after(300, lambda: self.action_refresh_credits(silent=True))
+            except signin.AccountsError as e:
+                self._close_overlay()
+                self._show_toast(f"导入失败：{e}")
+
+        self._make_btn(
+            btn_bar, "覆盖更新", force_overwrite,
+            bg=ACCENT, hover=ACCENT_HOVER, padx=14, pady=4, font_size=8, bold=True
+        ).pack(side="right")
 
     def open_bind_overlay(self):
         self._client_status = signin.current_client_status(edition=signin.EDITION_CN)
@@ -955,6 +1399,7 @@ class FloatingOrbApp:
             return
         self._close_overlay()
         self._cancel_hide()
+        self._ensure_overlay_height()
 
         overlay = tk.Frame(self.shell, bg=BG_MAIN)
         overlay.place(x=0, y=0, relwidth=1.0, relheight=1.0)
@@ -1056,6 +1501,7 @@ class FloatingOrbApp:
         """统一暗色风格的内嵌重命名弹窗，保留原排序、快照与积分缓存。"""
         self._close_overlay()
         self._cancel_hide()
+        self._ensure_overlay_height()
 
         overlay = tk.Frame(self.shell, bg=BG_MAIN)
         overlay.place(x=0, y=0, relwidth=1.0, relheight=1.0)
@@ -1140,6 +1586,7 @@ class FloatingOrbApp:
             self.show_panel()
         self._close_overlay()
         self._cancel_hide()
+        self._ensure_overlay_height()
 
         overlay = tk.Frame(self.shell, bg=BG_MAIN)
         overlay.place(x=0, y=0, relwidth=1.0, relheight=1.0)
@@ -1232,6 +1679,7 @@ class FloatingOrbApp:
     def open_unbind_overlay(self, name):
         self._close_overlay()
         self._cancel_hide()
+        self._ensure_overlay_height()
 
         overlay = tk.Frame(self.shell, bg=BG_MAIN)
         overlay.place(x=0, y=0, relwidth=1.0, relheight=1.0)
@@ -1297,6 +1745,7 @@ class FloatingOrbApp:
             return
         self._close_overlay()
         self._cancel_hide()
+        self._ensure_overlay_height()
 
         overlay = tk.Frame(self.shell, bg=BG_MAIN)
         overlay.place(x=0, y=0, relwidth=1.0, relheight=1.0)
@@ -1386,7 +1835,7 @@ class FloatingOrbApp:
 
         btn_raw = self._make_btn(
             fmt_row, "原样加密", lambda: set_fmt(False),
-            bg=ACCENT, fg=TEXT_PRIMARY, hover=ACCENT_HOVER, padx=8, pady=2, font_size=8
+            bg=ACCENT, fg=ACCENT_FG, hover=ACCENT_HOVER, padx=8, pady=2, font_size=8
         )
         btn_raw.pack(side="right", padx=(0, 5))
 
@@ -1486,11 +1935,16 @@ class FloatingOrbApp:
 
     # ---- 面板多屏定位与展开/收起 ----
 
-    def _position_panel(self, ox=None, oy=None):
+    def _position_panel(self, ox=None, oy=None, min_height=None):
         if ox is None or oy is None:
             self.root.update_idletasks()
             ox = self._orb_home_x if self._orb_home_x is not None else self.root.winfo_x()
             oy = self._orb_home_y if self._orb_home_y is not None else self.root.winfo_y()
+
+        panel_h = self._compute_panel_height(for_overlay=self._overlay is not None)
+        if min_height is not None:
+            panel_h = max(panel_h, min_height)
+        self.panel_h = panel_h
 
         cx = ox + self.orb_size // 2
         cy = oy + self.orb_size // 2
@@ -1504,11 +1958,11 @@ class FloatingOrbApp:
         px = max(ml + 8, min(px, mr - self.panel_w - 8))
 
         py = oy
-        if py + self.panel_h > mb - 8:
-            py = mb - self.panel_h - 8
+        if py + panel_h > mb - 8:
+            py = mb - panel_h - 8
         py = max(mt + 8, py)
 
-        self.panel.geometry(f"{self.panel_w}x{self.panel_h}+{px}+{py}")
+        self.panel.geometry(f"{self.panel_w}x{panel_h}+{px}+{py}")
 
     def _on_panel_focus_out(self, _event):
         if not self.panel_visible or self._modal_open > 0:
@@ -1537,6 +1991,7 @@ class FloatingOrbApp:
         self._cancel_hover()
         self._cancel_hide()
         self._reveal_from_edge()
+        self._sync_system_theme()
         if not self.panel_visible:
             if (datetime.now().timestamp() - self._last_refresh_at) >= 2.0:
                 self.refresh_data()
@@ -1607,7 +2062,8 @@ class FloatingOrbApp:
         active_uid = self._client_status.get("uid_full") or ""
         self._last_render_key = (
             active_uid,
-            tuple((a["name"], a.get("uid_full"), a.get("credits"), a.get("today_gained"), a.get("last_result"))
+            tuple((a["name"], a.get("uid_full"), a.get("credits"), a.get("today_checked_in"),
+                   a.get("today_active"), a.get("streak_days"), a.get("last_result"))
                   for a in self._accounts_cache),
         )
         try:
@@ -1627,20 +2083,20 @@ class FloatingOrbApp:
         can_up = idx > 0
         can_dn = idx < total - 1
         up_btn.configure(
-            fg=TEXT_SECONDARY if can_up else "#2D364A",
+            fg=TEXT_SECONDARY if can_up else PILL_DISABLED,
             cursor="hand2" if can_up else "arrow",
         )
-        up_btn._hover_bg = "#2B354B" if can_up else "#1A202E"
-        up_btn._hover_fg = TEXT_PRIMARY if can_up else "#2D364A"
-        up_btn._base_fg = TEXT_SECONDARY if can_up else "#2D364A"
+        up_btn._hover_bg = PILL_HOVER if can_up else PILL_BG
+        up_btn._hover_fg = TEXT_PRIMARY if can_up else PILL_DISABLED
+        up_btn._base_fg = TEXT_SECONDARY if can_up else PILL_DISABLED
 
         dn_btn.configure(
-            fg=TEXT_SECONDARY if can_dn else "#2D364A",
+            fg=TEXT_SECONDARY if can_dn else PILL_DISABLED,
             cursor="hand2" if can_dn else "arrow",
         )
-        dn_btn._hover_bg = "#2B354B" if can_dn else "#1A202E"
-        dn_btn._hover_fg = TEXT_PRIMARY if can_dn else "#2D364A"
-        dn_btn._base_fg = TEXT_SECONDARY if can_dn else "#2D364A"
+        dn_btn._hover_bg = PILL_HOVER if can_dn else PILL_BG
+        dn_btn._hover_fg = TEXT_PRIMARY if can_dn else PILL_DISABLED
+        dn_btn._base_fg = TEXT_SECONDARY if can_dn else PILL_DISABLED
 
     # ---- 数据刷新与精致单行账号卡片渲染 ----
 
@@ -1655,40 +2111,58 @@ class FloatingOrbApp:
 
     def refresh_data(self, force_render=False):
         self._last_refresh_at = datetime.now().timestamp()
+        prev_count = len(self._accounts_cache)
         self._client_status = signin.current_client_status(edition=signin.EDITION_CN)
         try:
             summary = signin.list_accounts_summary(edition=signin.EDITION_CN)
             self._accounts_cache = summary.get("accounts", [])
             self._total_credits = summary.get("total_credits")
+            self._unchecked_count = summary.get("unchecked_count", 0)
+            self._inactive_count = summary.get("inactive_count", 0)
         except signin.AccountsError as e:
             self._accounts_cache = []
             self._total_credits = None
+            self._unchecked_count = 0
+            self._inactive_count = 0
             self._log(f"读取账号清单失败：{e}")
 
-        self.count_pill.configure(text=f"{len(self._accounts_cache)}号")
+        total_n = len(self._accounts_cache)
+        self.count_pill.configure(text=f"{total_n} 账号")
+        self.unchecked_pill.pack_forget()
+        self.inactive_pill.pack_forget()
+        self.all_done_pill.pack_forget()
+
+        if self._unchecked_count > 0:
+            self.unchecked_pill.configure(text=f"{self._unchecked_count} 未签")
+            self.unchecked_pill.pack(side="left", padx=(5, 0))
+        if self._inactive_count > 0:
+            self.inactive_pill.configure(text=f"{self._inactive_count} 未活")
+            self.inactive_pill.pack(side="left", padx=(5, 0))
+        if total_n > 0 and self._unchecked_count == 0 and self._inactive_count == 0:
+            all_known = all(
+                a.get("today_checked_in") is True and a.get("today_active") is True
+                for a in self._accounts_cache
+            )
+            if all_known:
+                self.all_done_pill.pack(side="left", padx=(5, 0))
+
         if self._total_credits is not None:
             self.total_credits_pill.configure(text=f"✦ {_fmt_credits(self._total_credits)}")
         else:
             self.total_credits_pill.configure(text="✦ --")
 
-        if self._client_status.get("logged_in"):
-            bound = self._client_status.get("bound_name")
-            if bound:
-                self.client_line_lbl.configure(text=f"● 当前：{bound}", fg=SUCCESS)
-            else:
-                self.client_line_lbl.configure(text="● 当前：未绑定账号", fg=WARNING)
-        else:
-            self.client_line_lbl.configure(text="○ 未登录 WorkBuddy", fg=TEXT_MUTED)
-
         active_uid = self._client_status.get("uid_full") or ""
         render_key = (
             active_uid,
-            tuple((a["name"], a.get("uid_full"), a.get("credits"), a.get("today_gained"), a.get("last_result"))
+            tuple((a["name"], a.get("uid_full"), a.get("credits"), a.get("today_checked_in"),
+                   a.get("today_active"), a.get("streak_days"), a.get("last_result"))
                   for a in self._accounts_cache),
         )
         if force_render or render_key != self._last_render_key:
             self._last_render_key = render_key
             self._render_account_cards()
+        if self.panel_visible and total_n != prev_count and self._overlay is None:
+            self._position_panel()
         self._draw_orb()
 
     def _bind_card_hover(self, card, widgets, base_bg, hover_bg):
@@ -1749,25 +2223,40 @@ class FloatingOrbApp:
 
             slot_h = self._px(22)
 
-            # 列 A：固定宽度名称列（圆点 + 账号名），确保后面积分列像素级上下对齐
-            name_col = tk.Frame(row, bg=base_bg, width=self._px(102), height=slot_h)
+            # 列 A：固定宽度名称列（圆点 + 账号名 + 紧跟签到符号 ✓ / ✕）
+            name_col = tk.Frame(row, bg=base_bg, width=self._px(100), height=slot_h)
             name_col.pack_propagate(False)
             name_col.pack(side="left")
 
             dot_fg = SUCCESS if is_current else TEXT_MUTED
             dot_lbl = tk.Label(name_col, text="●", bg=base_bg, fg=dot_fg, font=(FONT_FAMILY, 7))
-            dot_lbl.pack(side="left", padx=(0, 5))
+            dot_lbl.pack(side="left", padx=(0, 4))
 
-            short_name = name if len(name) <= 8 else name[:7] + "…"
+            short_name = name if len(name) <= 6 else name[:5] + "…"
             name_lbl = tk.Label(
                 name_col, text=short_name, bg=base_bg, fg=TEXT_PRIMARY,
                 font=(FONT_FAMILY, 9, "bold"), anchor="w"
             )
-            name_lbl.pack(side="left", fill="x", expand=True)
+            name_lbl.pack(side="left")
 
-            # 列 B：固定起始位置的积分 + 今日增量 + 状态列（所有行上下垂直对齐）
-            cred_col = tk.Frame(row, bg=base_bg, height=slot_h)
-            cred_col.pack(side="left", fill="x", expand=True, padx=(4, 0))
+            # 名称后紧跟极简签到标识（已签绿 ✓ / 未签红 ✕，无文字）
+            t_checked = acc.get("today_checked_in")
+            if t_checked is None:
+                last_code = str(acc.get("last_result") or "").upper()
+                if last_code in ("CLAIMED", "ALREADY"):
+                    t_checked = True
+            chk_lbl = None
+            if t_checked is True:
+                chk_lbl = tk.Label(name_col, text="✓", bg=base_bg, fg=SUCCESS, font=(FONT_FAMILY, 8, "bold"))
+                chk_lbl.pack(side="left", padx=(3, 0))
+            elif t_checked is False:
+                chk_lbl = tk.Label(name_col, text="✕", bg=base_bg, fg=DANGER_SOFT, font=(FONT_FAMILY, 7, "bold"))
+                chk_lbl.pack(side="left", padx=(3, 0))
+
+            # 列 B：固定宽度纯积分余额列（上下对齐）
+            cred_col = tk.Frame(row, bg=base_bg, width=self._px(58), height=slot_h)
+            cred_col.pack_propagate(False)
+            cred_col.pack(side="left", padx=(4, 0))
 
             cred_str = _fmt_credits(acc.get("credits"))
             cred_lbl = tk.Label(
@@ -1775,32 +2264,44 @@ class FloatingOrbApp:
                 bg=base_bg, fg=GOLD_FG if acc.get("credits") is not None else TEXT_MUTED,
                 font=(FONT_FAMILY, 8, "bold"), anchor="w"
             )
-            cred_lbl.pack(side="left")
+            cred_lbl.pack(side="left", fill="x", expand=True)
 
-            # 今日签到增量微标（如 +100）
-            gained_lbl = None
-            today_gained = acc.get("today_gained") or 0
-            if today_gained > 0:
-                gained_lbl = tk.Label(
-                    cred_col, text=f"+{today_gained}",
-                    bg=base_bg, fg=SUCCESS, font=(FONT_FAMILY, 7, "bold")
+            # 列 C：活跃状态 + 连续活跃天数精致小胶囊（绿=今日已活，黄=今日未活）
+            status_col = tk.Frame(row, bg=base_bg, height=slot_h)
+            status_col.pack(side="left", fill="x", expand=True, padx=(2, 0))
+
+            t_active = acc.get("today_active")
+            streak_days = acc.get("streak_days")
+            act_pill = None
+            if t_active is True:
+                pill_text = f"● 连{streak_days}天" if isinstance(streak_days, int) else "● 已活"
+                act_pill = tk.Label(
+                    status_col, text=pill_text, bg=SUCCESS_BG, fg=SUCCESS,
+                    font=(FONT_FAMILY, 7, "bold"), padx=5, pady=1
                 )
-                gained_lbl.pack(side="left", padx=(3, 0))
-
-            res_text, res_color = _result_badge(acc.get("last_result"))
-            res_lbl = None
-            if res_text:
-                res_lbl = tk.Label(cred_col, text=res_text, bg=base_bg, fg=res_color, font=(FONT_FAMILY, 7))
-                res_lbl.pack(side="left", padx=(5, 0))
+                act_pill.pack(side="left")
+            elif t_active is False:
+                pill_text = f"○ 连{streak_days}天" if isinstance(streak_days, int) else "○ 未活"
+                act_pill = tk.Label(
+                    status_col, text=pill_text, bg=WARN_BG, fg=GOLD_FG,
+                    font=(FONT_FAMILY, 7, "bold"), padx=5, pady=1
+                )
+                act_pill.pack(side="left")
+            elif isinstance(streak_days, int):
+                act_pill = tk.Label(
+                    status_col, text=f"连{streak_days}天", bg=BG_BTN, fg=TEXT_SECONDARY,
+                    font=(FONT_FAMILY, 7), padx=5, pady=1
+                )
+                act_pill.pack(side="left")
 
             # 右侧操作区（按 DPI 自适应固定列宽，所有行上下箭头像素级对齐）
             ops = tk.Frame(row, bg=base_bg)
             ops.pack(side="right", padx=(4, 0))
 
-            pill_bg = "#1A202E"
+            pill_bg = PILL_BG
             sort_pill = tk.Frame(
                 ops, bg=pill_bg, width=self._px(44), height=slot_h,
-                highlightbackground="#2A3347", highlightthickness=1
+                highlightbackground=PILL_BORDER, highlightthickness=1
             )
             sort_pill.pack_propagate(False)
             sort_pill.pack(side="left", padx=(0, self._px(6)))
@@ -1810,12 +2311,12 @@ class FloatingOrbApp:
                     parent, text=symbol,
                     command=lambda n=name, d=delta: self.move_account_step(n, d),
                     bg=pill_bg, fg=TEXT_SECONDARY,
-                    activebackground="#2B354B", activeforeground=ACCENT,
+                    activebackground=PILL_HOVER, activeforeground=ACCENT,
                     relief="flat", bd=0, padx=0, pady=0,
                     font=(FONT_FAMILY, 7), width=2
                 )
                 btn._base_bg = pill_bg
-                btn._hover_bg = "#2B354B"
+                btn._hover_bg = PILL_HOVER
                 btn._base_fg = TEXT_SECONDARY
                 btn._hover_fg = TEXT_PRIMARY
                 btn.bind("<Enter>", lambda _e, b=btn: b.configure(bg=b._hover_bg, fg=b._hover_fg))
@@ -1824,7 +2325,7 @@ class FloatingOrbApp:
                 return btn
 
             up_btn = make_arrow(sort_pill, "▲", -1, "left")
-            tk.Frame(sort_pill, bg="#2A3347", width=1).pack(side="left", fill="y", pady=3)
+            tk.Frame(sort_pill, bg=PILL_BORDER, width=1).pack(side="left", fill="y", pady=3)
             dn_btn = make_arrow(sort_pill, "▼", 1, "left")
 
             action_slot = tk.Frame(ops, bg=base_bg, width=self._px(48), height=slot_h)
@@ -1857,21 +2358,19 @@ class FloatingOrbApp:
             self._update_card_sort_buttons(meta, idx, total)
             self._card_widgets[name] = meta
 
-            hover_targets = [card, row, name_col, dot_lbl, name_lbl, cred_col, cred_lbl, ops, action_slot, more_slot, more_btn]
-            if gained_lbl is not None:
-                hover_targets.append(gained_lbl)
-            if res_lbl is not None:
-                hover_targets.append(res_lbl)
+            hover_targets = [card, row, name_col, dot_lbl, name_lbl, cred_col, cred_lbl, status_col, ops, action_slot, more_slot, more_btn]
+            if chk_lbl is not None:
+                hover_targets.append(chk_lbl)
             self._bind_card_hover(card, hover_targets, base_bg, hover_bg)
 
     def _open_card_menu(self, name, anchor_btn):
         self._begin_modal()
         menu = tk.Menu(
             self.panel, tearoff=0, bg=BG_CARD, fg=TEXT_PRIMARY,
-            activebackground=ACCENT, activeforeground=TEXT_PRIMARY,
+            activebackground=ACCENT, activeforeground=ACCENT_FG,
             font=(FONT_FAMILY, 9), bd=0
         )
-        menu.add_command(label=f"立即签到（{name}）", command=lambda: self.run_signin_async(name))
+        menu.add_command(label=f"签到 / 活跃（{name}）", command=lambda: self.run_signin_async(name, action="daily-all"))
         menu.add_command(label="切换到此账号", command=lambda: self.request_switch(name))
         menu.add_separator()
         menu.add_command(label="重命名…", command=lambda: self.open_rename_overlay(name))
@@ -1942,6 +2441,7 @@ class FloatingOrbApp:
 
     def action_import_batch(self):
         self._begin_modal()
+        deferred_overwrite = None
         try:
             paths = filedialog.askopenfilenames(
                 parent=self.panel,
@@ -1953,20 +2453,17 @@ class FloatingOrbApp:
             try:
                 res = signin.import_accounts_from_files(list(paths), force=False)
                 if res.get("skipped"):
-                    skipped_names = "、".join(res["skipped"][:6])
-                    if messagebox.askyesno(
-                        "覆盖确认",
-                        f"{res['report']}\n\n以下账号已存在：{skipped_names}\n是否强制覆盖更新这些账号？",
-                        parent=self.panel,
-                    ):
-                        res = signin.import_accounts_from_files(list(paths), force=True)
-                self._log(res["report"])
-                self.refresh_data(force_render=True)
-                self.root.after(300, lambda: self.action_refresh_credits(silent=True))
+                    deferred_overwrite = (list(paths), res)
+                else:
+                    self._log(res["report"])
+                    self.refresh_data(force_render=True)
+                    self.root.after(300, lambda: self.action_refresh_credits(silent=True))
             except signin.AccountsError as e:
                 self._show_toast(f"导入失败：{e}")
         finally:
             self._end_modal()
+        if deferred_overwrite is not None:
+            self.open_import_overwrite_overlay(*deferred_overwrite)
 
     # ---- 后台任务与低唤醒自动签到 ----
 
@@ -1991,8 +2488,8 @@ class FloatingOrbApp:
         self._log(f"{title}：{err}")
         self.refresh_data()
 
-    def run_signin_async(self, account_name=None, trigger="手动", silent=False):
-        argv = ["auto"] if not account_name else ["auto", "--account", account_name]
+    def run_signin_async(self, account_name=None, trigger="手动", silent=False, action="auto"):
+        argv = [action] if not account_name else [action, "--account", account_name]
 
         def worker():
             code, out = _capture_signin_main(argv)
@@ -2005,20 +2502,31 @@ class FloatingOrbApp:
             self.busy = True
             threading.Thread(target=worker, daemon=True).start()
         else:
-            hint = f"{trigger}签到中（{account_name or '全部账号'}）…"
+            label_map = {"daily-all": "签到与活跃", "keepalive": "今日活跃", "auto": "签到"}
+            act_txt = label_map.get(action, "执行")
+            hint = f"{trigger}{act_txt}中（{account_name or '全部账号'}）…"
             self._run_bg(hint, worker)
 
     def _tick_scheduler(self):
+        self._sync_system_theme()
         now = datetime.now()
         hours = int(self.cfg.get("interval_hours", DEFAULT_AUTO_HOURS))
-        if self.cfg.get("auto_signin", True) and not self.busy and self._accounts_cache:
-            if now.date() > self.last_midnight_date and (now.hour > 0 or now.minute >= 5):
-                self.last_midnight_date = now.date()
-                self.next_auto_at = now + timedelta(hours=hours)
-                self.run_signin_async(None, trigger="跨天自动", silent=True)
-            elif self.next_auto_at is not None and now >= self.next_auto_at:
-                self.next_auto_at = now + timedelta(hours=hours)
-                self.run_signin_async(None, trigger="后台自动", silent=True)
+        if not self.busy and self._accounts_cache:
+            # 1. 自动签到（每 N 小时 + 跨天 00:05）
+            if self.cfg.get("auto_signin", True):
+                if now.date() > self.last_midnight_date and (now.hour > 0 or now.minute >= 5):
+                    self.last_midnight_date = now.date()
+                    self.next_auto_at = now + timedelta(hours=hours)
+                    self.run_signin_async(None, trigger="跨天自动", silent=True, action="auto")
+                elif self.next_auto_at is not None and now >= self.next_auto_at:
+                    self.next_auto_at = now + timedelta(hours=hours)
+                    self.run_signin_async(None, trigger="后台自动", silent=True, action="auto")
+            # 2. 每日定时活跃（开启且到达当天设定小时后跑一次 keepalive）
+            if not self.busy and self.cfg.get("auto_keepalive", False):
+                target_hour = int(self.cfg.get("keepalive_hour", DEFAULT_KEEPALIVE_HOUR))
+                if self.last_keepalive_date != now.date() and now.hour >= target_hour:
+                    self.last_keepalive_date = now.date()
+                    self.run_signin_async(None, trigger="定时活跃", silent=True, action="keepalive")
         wait_ms = 60000
         if self.cfg.get("auto_signin", True) and self.next_auto_at is not None:
             rem = (self.next_auto_at - datetime.now()).total_seconds()

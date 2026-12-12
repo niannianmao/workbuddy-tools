@@ -184,12 +184,20 @@ class SwitchAndExportTests(unittest.TestCase):
         signin.bind_account("acc_b")
 
         def fake_post(url, headers, payload=None, retry=False):
+            if "checkin-activity-status" in url:
+                return 200, {"code": 0, "data": {"today_checked_in": True}}
             token = headers["Authorization"].rsplit(" ", 1)[-1]
             if token == "token-a":
                 return 200, {"code": 0, "data": {"TotalCredits": 1000}}
             return 200, {"code": 0, "data": {"TotalCredits": 2500}}
 
-        with patch.object(signin, "post", side_effect=fake_post):
+        def fake_get(url, headers):
+            if "streak" in url:
+                return 200, {"code": 0, "data": {"streak": {"days": 11}}}
+            return 200, {"code": 0, "data": {"today": {"is_active": False, "score": 0}}}
+
+        with patch.object(signin, "post", side_effect=fake_post), \
+                patch.object(signin, "get", side_effect=fake_get):
             res = signin.refresh_all_credits(edition="cn")
         self.assertEqual(res["updated"], 2)
         self.assertEqual(res["total_credits"], 3500)
@@ -219,6 +227,62 @@ class SwitchAndExportTests(unittest.TestCase):
         self.assertEqual([a["name"] for a in summary2["accounts"]], ["new_name"])
         self.assertEqual(summary2["accounts"][0]["credits"], 1500)
         self.assertEqual(summary2["accounts"][0]["today_gained"], 100)
+
+    def test_keepalive_skips_when_active_and_activates_when_inactive(self):
+        headers = {"Authorization": "Bearer tok", "X-User-Id": UID_A}
+        # 1. 今日已活跃 -> 跳过，不发对话请求
+        with patch.object(signin, "get", return_value=(200, {"code": 0, "data": {"today": {"is_active": True, "score": 10}}})), \
+                patch.object(signin, "_post_stream_chat") as chat_mock:
+            code, out = signin.run_keepalive(headers, "https://copilot.tencent.com")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["result"], "ALREADY_ACTIVE")
+        chat_mock.assert_not_called()
+
+        # 2. 今日未活跃 -> 发送带 growthEvent 的流式对话并点亮
+        get_responses = [
+            (200, {"code": 0, "data": {"today": {"is_active": False, "score": 0}}}),
+            (200, {"code": 0, "data": {"today": {"is_active": True, "score": 2}}}),
+            (200, {"code": 0, "data": {"streak": {"days": 13}}}),
+        ]
+        with patch.object(signin, "get", side_effect=get_responses), \
+                patch.object(signin, "_post_stream_chat", return_value=(200, "data: [DONE]\n")) as chat_mock, \
+                patch.object(signin.time, "sleep"):
+            code, out = signin.run_keepalive(headers, "https://copilot.tencent.com")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["result"], "ACTIVATED")
+        self.assertTrue(out["is_active"])
+        self.assertEqual(out["active_streak_days"], 13)
+        sent_payload = chat_mock.call_args.args[2]
+        self.assertEqual(sent_payload["model"], "deepseek-v4.1-flash")
+        self.assertTrue(sent_payload["stream"])
+        self.assertIn("chat_request_send", sent_payload["extra_vars"]["growthEvent"])
+
+    def test_checkin_streak_days_does_not_overwrite_monthly_active_streak(self):
+        signin.bind_account("acc1")
+        entry = signin.find_account("acc1")
+        signin._save_credits_cache_entry("acc1", streak_days=12)
+        # 签到结果里带有跨月连续签到天数 streak_days=75，不应覆盖当月连续活跃天数 12
+        signin._record_account_run("acc1", {"result": "ALREADY", "streak_days": 75}, 0, entry)
+        summary = signin.list_accounts_summary(edition="cn")
+        self.assertEqual(summary["accounts"][0]["streak_days"], 12)
+        # 只有明确的 active_streak_days 才会更新当月连续活跃天数
+        signin._record_account_run("acc1", {"result": "ALREADY", "streak_days": 75, "active_streak_days": 13}, 0, entry)
+        summary2 = signin.list_accounts_summary(edition="cn")
+        self.assertEqual(summary2["accounts"][0]["streak_days"], 13)
+
+    def test_summary_counts_unchecked_and_inactive_accounts(self):
+        signin.bind_account("acc1")
+        self.client_file.write_text(json.dumps(make_session(UID_B, "token-b")), encoding="utf-8")
+        signin.bind_account("acc2")
+
+        today = signin.date.today().isoformat()
+        signin._save_credits_cache_entry("acc1", credits=1000, checked_in=True, is_active=False, status_date=today)
+        signin._save_credits_cache_entry("acc2", credits=500, checked_in=False, is_active=False, status_date=today)
+
+        summary = signin.list_accounts_summary(edition="cn")
+        self.assertEqual(summary["total_credits"], 1500)
+        self.assertEqual(summary["unchecked_count"], 1)
+        self.assertEqual(summary["inactive_count"], 2)
 
     def test_cli_export_import_switch_and_logout_local(self):
         signin.bind_account("work")

@@ -68,10 +68,12 @@ python signin.py import <账号名> ./work.info [--force]
 python signin.py import-batch ./workbuddy-accounts-bundle.json [--force]
 ```
 
-#### 签到与调试
+#### 签到、每日活跃与调试
 
 ```bash
 python signin.py auto                      # 全部已绑定账号依次签到 + 成长中心
+python signin.py keepalive                 # 全部未活跃账号自动发 1 次轻量对话点亮今日活跃（deepseek-v4.1-flash）
+python signin.py daily-all                 # 一次完成签到 + 今日活跃 + 成长中心
 python signin.py auto --account <账号名>    # 仅执行指定账号
 python signin.py auto --account current    # 仅执行客户端当前登录账号
 python signin.py growth                    # 仅运行成长中心
