@@ -82,6 +82,10 @@ GROWTH_REPORT_FIELDS = ("remaining_credits", "pending_activities")
 DEFAULT_CAMPAIGN_CODES = ("campaign_reporter_2026",)
 CAMPAIGN_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 AUTH_BASENAME = os.path.join("CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info")
+# WorkBuddy 5.13.1+ 将桌面端凭据从 CodeBuddyExtension/Data/Public/auth 迁移到 ~/.workbuddy/auth/
+# （复制保留旧文件，并写出 workbuddy-desktop.info.migrated 标记）；须优先读写新路径。
+HOME_AUTH_BASENAME = os.path.join(".workbuddy", "auth", "workbuddy-desktop.info")
+HOME_AI_AUTH_BASENAME = os.path.join(".workbuddy-ai", "auth", "workbuddy-desktop-ai.info")
 # WorkBuddy AI 版（Windows 实测 5.9.4）：凭据 JSON 结构与国内版相同，但文件名带 -ai 后缀、
 # 不写 auth.endpoint，只用 auth.domain = "www.workbuddy.ai" 标明后端；客户端装在
 # WorkBuddyAI\WorkBuddyAI.exe，卸载项名为 "WorkBuddy AI <版本>"。加密信封要由写出它的那个
@@ -818,7 +822,9 @@ def find_auth_file():
     local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
     xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
     candidates = [
-        os.path.join(local, AUTH_BASENAME),                                  # Windows 桌面端
+        os.path.join(home, HOME_AUTH_BASENAME),                              # 5.13.1+ 桌面端（优先）
+        os.path.join(local, AUTH_BASENAME),                                  # Windows 桌面端（5.12.x 及更早）
+        os.path.join(home, HOME_AI_AUTH_BASENAME),                           # 5.13.1+ 桌面端（AI 版）
         os.path.join(local, AI_AUTH_BASENAME),                               # Windows 桌面端（AI 版）
         os.path.join(local, CLI_AUTH_BASENAME),                              # Windows CodeBuddy CLI / 插件
         os.path.join(home, "Library", "Application Support", AUTH_BASENAME),  # macOS 桌面端
@@ -826,10 +832,9 @@ def find_auth_file():
     ]
     if sys.platform == "linux":
         candidates.append(os.path.join(xdg_data, AUTH_BASENAME))              # Linux 桌面端
-    candidates.extend([
+    candidates.append(
         os.path.join(home, ".config", AUTH_BASENAME),                        # Linux（旧猜测，保留）
-        os.path.join(home, ".workbuddy", "auth", "workbuddy-desktop.info"),  # 兜底
-    ])
+    )
     for c in candidates:
         if os.path.exists(c):
             return c, candidates
@@ -1506,20 +1511,36 @@ def list_accounts():
             "directory": accounts_dir(), "report": report}
 
 
-def _client_auth_target(edition=EDITION_CN):
-    """返回指定版本 WorkBuddy 桌面端的凭据文件路径。"""
-    override = os.environ.get("WORKBUDDY_AUTH_FILE")
-    if override:
-        return os.path.abspath(os.path.expanduser(override))
+def _client_auth_paths(edition=EDITION_CN):
+    """返回指定版本 WorkBuddy 桌面端的 (5.13.1+ 新路径, 旧版路径)。"""
     home = os.path.expanduser("~")
+    new_rel = HOME_AI_AUTH_BASENAME if edition == EDITION_AI else HOME_AUTH_BASENAME
+    new_path = os.path.join(home, new_rel)
     basename = AI_AUTH_BASENAME if edition == EDITION_AI else AUTH_BASENAME
     if sys.platform == "win32":
         local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
-        return os.path.join(local, basename)
-    if sys.platform == "darwin":
-        return os.path.join(home, "Library", "Application Support", basename)
-    xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
-    return os.path.join(xdg_data, basename)
+        legacy_path = os.path.join(local, basename)
+    elif sys.platform == "darwin":
+        legacy_path = os.path.join(home, "Library", "Application Support", basename)
+    else:
+        xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+        legacy_path = os.path.join(xdg_data, basename)
+    return new_path, legacy_path
+
+
+def _client_auth_target(edition=EDITION_CN):
+    """返回指定版本 WorkBuddy 桌面端当前生效的凭据文件路径。"""
+    override = os.environ.get("WORKBUDDY_AUTH_FILE")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    new_path, legacy_path = _client_auth_paths(edition)
+    if os.path.isfile(new_path) or os.path.isfile(new_path + ".migrated"):
+        return new_path
+    if os.path.isfile(legacy_path):
+        return legacy_path
+    if os.path.isdir(os.path.dirname(new_path)):
+        return new_path
+    return legacy_path
 
 
 def current_client_status(edition=None):
@@ -2034,6 +2055,16 @@ def switch_client_account(name, restart=True, backup=True):
         raise AccountsError("ERROR", "写入客户端凭据失败（%s），请先手动关闭 WorkBuddy 后重试"
                             % type(last_err).__name__) from None
 
+    # 5.13.1+ 迁移时会保留旧路径副本；若旧路径仍存在，一并同步避免新旧两处账号分裂
+    if not os.environ.get("WORKBUDDY_AUTH_FILE"):
+        _, legacy_auth = _client_auth_paths(edition)
+        if os.path.normcase(os.path.abspath(legacy_auth)) != os.path.normcase(os.path.abspath(target_auth)) \
+                and os.path.isfile(legacy_auth):
+            try:
+                _atomic_write(legacy_auth, raw, mode=0o600)
+            except OSError:
+                pass
+
     use_account(entry["name"])
 
     launched = False
@@ -2065,11 +2096,19 @@ def prepare_new_login(edition=None, restart=True, backup=True):
     stopped = _stop_workbuddy_client(edition)
 
     removed = False
-    if os.path.isfile(target_auth):
+    targets_to_remove = [target_auth]
+    if not os.environ.get("WORKBUDDY_AUTH_FILE"):
+        for extra in _client_auth_paths(edition):
+            if os.path.normcase(os.path.abspath(extra)) != os.path.normcase(os.path.abspath(target_auth)) \
+                    and os.path.isfile(extra):
+                targets_to_remove.append(extra)
+    for auth_item in targets_to_remove:
+        if not os.path.isfile(auth_item):
+            continue
         last_err = None
         for attempt in range(4):
             try:
-                os.unlink(target_auth)
+                os.unlink(auth_item)
                 removed = True
                 last_err = None
                 break
@@ -2079,7 +2118,7 @@ def prepare_new_login(edition=None, restart=True, backup=True):
                 last_err = e
                 if attempt < 3:
                     time.sleep(0.5)
-        if last_err is not None:
+        if last_err is not None and auth_item == target_auth:
             raise AccountsError("ERROR", "移除本地凭据失败（%s），请先手动关闭 WorkBuddy 后重试"
                                 % type(last_err).__name__) from None
 

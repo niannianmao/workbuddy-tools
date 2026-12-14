@@ -316,6 +316,63 @@ class SwitchAndExportTests(unittest.TestCase):
             with self.subTest(argv=argv), self.assertRaises(ValueError):
                 signin._parse_argv_full(argv)
 
+    def test_migrated_home_auth_path_takes_priority_for_discovery_switch_and_logout(self):
+        fake_home = self.root / "home"
+        fake_local = fake_home / "AppData" / "Local"
+        new_auth = fake_home / ".workbuddy" / "auth" / "workbuddy-desktop.info"
+        legacy_auth = fake_local / signin.AUTH_BASENAME
+        new_auth.parent.mkdir(parents=True)
+        legacy_auth.parent.mkdir(parents=True)
+
+        # 模拟 5.13.1 迁移后：新路径是当前账号 B，旧路径残留着旧账号 A
+        new_auth.write_text(json.dumps(make_session(UID_B, "token-b")), encoding="utf-8")
+        legacy_auth.write_text(json.dumps(make_session(UID_A, "token-a")), encoding="utf-8")
+        (fake_home / ".workbuddy" / "auth" / "workbuddy-desktop.info.migrated").write_text(
+            '{"version":1,"result":"copied","appVersion":"5.13.1"}', encoding="utf-8"
+        )
+
+        # 先把两个账号都绑定好
+        signin.bind_account("accA", source=str(legacy_auth))
+        signin.bind_account("accB", source=str(new_auth))
+
+        def fake_expanduser(p):
+            return str(fake_home) + p[1:] if p.startswith("~") else p
+
+        with patch.dict(os.environ, {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": str(fake_local)}), \
+                patch("os.path.expanduser", side_effect=fake_expanduser):
+            # 1. find_auth_file / _client_auth_target / current_client_status 均优先命中新路径
+            self.assertEqual(signin.find_auth_file()[0], str(new_auth))
+            self.assertEqual(signin._client_auth_target(signin.EDITION_CN), str(new_auth))
+            st = signin.current_client_status(signin.EDITION_CN)
+            self.assertEqual(st["uid_full"], UID_B)
+            self.assertEqual(st["bound_name"], "accB")
+
+            # 2. switch_client_account 主写入新路径，并同步更新存在的旧路径
+            res = signin.switch_client_account("accA", restart=False, backup=True)
+            self.assertEqual(res["auth_file"], str(new_auth))
+            self.assertEqual(json.loads(new_auth.read_text(encoding="utf-8"))["account"]["uid"], UID_A)
+            self.assertEqual(json.loads(legacy_auth.read_text(encoding="utf-8"))["account"]["uid"], UID_A)
+
+            # 3. prepare_new_login 同时清除新旧路径，但保留 .migrated 后 _client_auth_target 仍指向新路径
+            out = signin.prepare_new_login(edition=signin.EDITION_CN, restart=False, backup=True)
+            self.assertTrue(out["credential_removed"])
+            self.assertFalse(new_auth.exists())
+            self.assertFalse(legacy_auth.exists())
+            self.assertEqual(signin._client_auth_target(signin.EDITION_CN), str(new_auth))
+
+    def test_legacy_auth_target_preserved_when_not_migrated(self):
+        fake_home = self.root / "legacy_home"
+        fake_local = fake_home / "AppData" / "Local"
+        legacy_auth = fake_local / signin.AUTH_BASENAME
+        legacy_auth.parent.mkdir(parents=True)
+        legacy_auth.write_text(json.dumps(make_session(UID_A, "token-a")), encoding="utf-8")
+
+        with patch.dict(os.environ, {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": str(fake_local)}), \
+                patch("os.path.expanduser", return_value=str(fake_home)), \
+                patch.object(signin.sys, "platform", "win32"):
+            self.assertEqual(signin._client_auth_target(signin.EDITION_CN), str(legacy_auth))
+            self.assertEqual(signin.find_auth_file()[0], str(legacy_auth))
+
 
 if __name__ == "__main__":
     unittest.main()
