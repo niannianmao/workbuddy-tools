@@ -72,7 +72,7 @@ import urllib.request
 import urllib.parse
 import uuid
 from contextlib import closing, contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 DEFAULT_ENDPOINT = "https://copilot.tencent.com"
 DEFAULT_KEEPALIVE_MODEL = "deepseek-v4.1-flash"
@@ -2562,6 +2562,7 @@ def _fetch_single_account_credit(entry, edition=None):
                 checked_in = False
             ok = True
 
+        hm_streak = None
         hcode, hbody = get(endpoint + "/v2/activity/growth/heatmap", headers)
         if 200 <= hcode < 300 and _api_success(hcode, hbody):
             today_obj = dig(hbody, "today")
@@ -2572,6 +2573,7 @@ def _fetch_single_account_credit(entry, edition=None):
                     is_active = today_obj["score"] > 0
                 if isinstance(today_obj.get("date"), str) and today_obj["date"]:
                     status_date = today_obj["date"]
+            hm_streak = _calc_monthly_active_streak(hbody)
             ok = True
 
         stcode, stbody = get(endpoint + "/v2/activity/growth/streak", headers)
@@ -2580,6 +2582,9 @@ def _fetch_single_account_credit(entry, edition=None):
             if isinstance(st_obj, dict) and isinstance(st_obj.get("days"), int) and not isinstance(st_obj.get("days"), bool):
                 streak_days = max(0, st_obj["days"])
             ok = True
+
+        if is_active is True and hm_streak is not None:
+            streak_days = max(streak_days, hm_streak) if streak_days is not None else hm_streak
 
         return entry["name"], ok, bal, exp_ts, checked_in, is_active, status_date, streak_days
     except Exception:
@@ -4032,6 +4037,54 @@ def _post_stream_chat(url, headers, payload, timeout=REQUEST_TIMEOUT):
         return CODE_NO_NETWORK, str(e)
 
 
+def _calc_monthly_active_streak(hbody):
+    """根据 heatmap.cells 与 today 计算当月截至今日的连续活跃天数；无法判定时返回 None。
+
+    用于兜底服务端 /v2/activity/growth/streak 在刚点亮今日活跃后的短暂异步延迟：
+    heatmap 的 today/cells 立即反映当日点亮，而 streak.days 可能滞后数秒仍停留在昨日数值。
+    """
+    if not isinstance(hbody, dict):
+        return None
+    today_obj = dig(hbody, "today")
+    cells = dig(hbody, "cells")
+    if not isinstance(today_obj, dict) or not isinstance(cells, list) or not cells:
+        return None
+    today_str = today_obj.get("date")
+    if not isinstance(today_str, str) or len(today_str) < 10:
+        return None
+    try:
+        today_d = date.fromisoformat(today_str[:10])
+    except ValueError:
+        return None
+    today_active = today_obj.get("is_active")
+    if not isinstance(today_active, bool):
+        score = today_obj.get("score")
+        today_active = isinstance(score, (int, float)) and score > 0
+    if not today_active:
+        return None
+
+    month_prefix = today_d.strftime("%Y-%m-")
+    active_dates = {today_d}
+    for cell in cells:
+        if not isinstance(cell, dict):
+            continue
+        cdate = cell.get("date")
+        cscore = cell.get("score")
+        if (isinstance(cdate, str) and cdate.startswith(month_prefix)
+                and isinstance(cscore, (int, float)) and not isinstance(cscore, bool) and cscore > 0):
+            try:
+                active_dates.add(date.fromisoformat(cdate[:10]))
+            except ValueError:
+                pass
+
+    streak = 0
+    cur = today_d
+    while cur.year == today_d.year and cur.month == today_d.month and cur in active_dates:
+        streak += 1
+        cur -= timedelta(days=1)
+    return streak if streak > 0 else None
+
+
 def run_keepalive(headers, endpoint, model=None):
     """每日活跃保活：先查热力墙今日是否已活跃，未活跃才发 1 次极简流式对话点亮今日活跃。"""
     if _budget_left() <= 1:
@@ -4053,8 +4106,12 @@ def run_keepalive(headers, endpoint, model=None):
         score = today_obj.get("score")
         is_active = isinstance(score, (int, float)) and score > 0
     if is_active:
-        return 0, {"result": "ALREADY_ACTIVE", "is_active": True,
-                   "score": today_obj.get("score"), "report": "今日已活跃"}
+        out = {"result": "ALREADY_ACTIVE", "is_active": True,
+               "score": today_obj.get("score"), "report": "今日已活跃"}
+        hm_streak = _calc_monthly_active_streak(hbody)
+        if hm_streak is not None:
+            out["active_streak_days"] = hm_streak
+        return 0, out
 
     chosen_model = (model or os.environ.get("WORKBUDDY_KEEPALIVE_MODEL") or DEFAULT_KEEPALIVE_MODEL).strip()
     model_name = DEFAULT_KEEPALIVE_MODEL_NAME if chosen_model == DEFAULT_KEEPALIVE_MODEL else chosen_model
@@ -4110,6 +4167,7 @@ def run_keepalive(headers, endpoint, model=None):
     active_now = True
     score_now = None
     active_streak_days = None
+    hm_streak = None
     if _budget_left() > 3:
         time.sleep(1.5)
         hcode2, hbody2 = get(endpoint + "/v2/activity/growth/heatmap", headers)
@@ -4118,11 +4176,14 @@ def run_keepalive(headers, endpoint, model=None):
             if isinstance(today2.get("is_active"), bool):
                 active_now = today2["is_active"]
             score_now = today2.get("score")
+            hm_streak = _calc_monthly_active_streak(hbody2)
         stcode, stbody = get(endpoint + "/v2/activity/growth/streak", headers)
         if 200 <= stcode < 300 and _api_success(stcode, stbody):
             st_obj = dig(stbody, "streak")
             if isinstance(st_obj, dict) and isinstance(st_obj.get("days"), int) and not isinstance(st_obj.get("days"), bool):
                 active_streak_days = max(0, st_obj["days"])
+        if active_now and hm_streak is not None:
+            active_streak_days = max(active_streak_days, hm_streak) if active_streak_days is not None else hm_streak
 
     out = {
         "result": "ACTIVATED" if active_now else "SENT",

@@ -373,6 +373,45 @@ class SwitchAndExportTests(unittest.TestCase):
             self.assertEqual(signin._client_auth_target(signin.EDITION_CN), str(legacy_auth))
             self.assertEqual(signin.find_auth_file()[0], str(legacy_auth))
 
+    def test_keepalive_corrects_lagging_streak_from_heatmap_cells(self):
+        headers = {"Authorization": "Bearer tok", "X-User-Id": UID_A}
+        # 12/01~12/15 连续活跃，外加 11/30（上月，不应计入当月连活）
+        cells_full = [{"date": "2026-11-30", "score": 10}] + [
+            {"date": f"2026-12-{d:02d}", "score": 2} for d in range(1, 16)
+        ]
+        # 模拟刚点亮今日活跃：heatmap 已更新，但 streak 接口滞后仍返回昨日 14 天
+        get_responses = [
+            (200, {"code": 0, "data": {"today": {"date": "2026-12-15", "is_active": False, "score": 0}, "cells": cells_full[:-1]}}),
+            (200, {"code": 0, "data": {"today": {"date": "2026-12-15", "is_active": True, "score": 2}, "cells": cells_full}}),
+            (200, {"code": 0, "data": {"streak": {"days": 14}}}),
+        ]
+        with patch.object(signin, "get", side_effect=get_responses), \
+                patch.object(signin, "_post_stream_chat", return_value=(200, "data: [DONE]\n")), \
+                patch.object(signin.time, "sleep"):
+            code, out = signin.run_keepalive(headers, "https://copilot.tencent.com")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["result"], "ACTIVATED")
+        self.assertEqual(out["active_streak_days"], 15)
+
+        # 12/11 断过一天（score=0），12/12~12/15 连续 4 天；ALREADY_ACTIVE 也会返回准确天数
+        cells_gap = [
+            {"date": "2026-12-10", "score": 10},
+            {"date": "2026-12-11", "score": 0},
+            {"date": "2026-12-12", "score": 2},
+            {"date": "2026-12-13", "score": 2},
+            {"date": "2026-12-14", "score": 2},
+            {"date": "2026-12-15", "score": 2},
+        ]
+        with patch.object(signin, "get", return_value=(200, {"code": 0, "data": {
+            "today": {"date": "2026-12-15", "is_active": True, "score": 2},
+            "cells": cells_gap,
+        }})), patch.object(signin, "_post_stream_chat") as chat_mock:
+            code2, out2 = signin.run_keepalive(headers, "https://copilot.tencent.com")
+        self.assertEqual(code2, 0)
+        self.assertEqual(out2["result"], "ALREADY_ACTIVE")
+        self.assertEqual(out2["active_streak_days"], 4)
+        chat_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
